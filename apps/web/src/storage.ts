@@ -67,4 +67,6 @@ export const keys = {
   roomViewLast: 'noema:room-view',
   /** The column the Folders view is sorted by, and which way. */
   foldersSort: 'noema:folders-sort',
+  /** Whether Concepts shows its outline by topic tree or in study order. */
+  conceptsOrder: 'noema:concepts-order',
 };

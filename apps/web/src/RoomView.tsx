@@ -8,10 +8,11 @@
 // holds and its brief; it opens that room, and a card dropped on it goes in.
 
 import {
+  type Concept,
   type Curve,
+  HOW_WORDS,
   type ItemLink,
   LINK_KINDS,
-  type Concept,
   LINK_WORDS,
   type LinkKind,
   type NoteSummary,
@@ -27,6 +28,7 @@ import {
   threadOf,
   ulid,
   type VaultTarget,
+  workWeight,
   wouldLoop,
 } from '@noema/core';
 import {
@@ -50,7 +52,7 @@ import { addDropped, droppedItem, droppedRoom, isItemDrag, isOutsideDrag, isRoom
 import { EditableTitle } from './EditableTitle.tsx';
 import { Orb } from './LivingFrame.tsx';
 import { WebFinds } from './MessageView.tsx';
-import { isTopic, RoomConcepts } from './RoomConcepts.tsx';
+import { isTopic, RoomConcepts, workLine } from './RoomConcepts.tsx';
 import { RoomFolders } from './RoomFolders.tsx';
 import { type PathNode, RoomPath } from './RoomPath.tsx';
 import { roomMenu, useRooms } from './Rooms.tsx';
@@ -75,13 +77,13 @@ type Cluster = RoomViewData['clusters'][number];
 const doorKey = (id: string) => `room:${id}`;
 const isDoorKey = (key: string) => key.startsWith('room:');
 
-/** The ways to see a room (ADR 0035), one question each; each room opens in the way it was last seen. */
+/** The ways to see a room: Materials and Concepts are primary; Board and Path stay available in the room menu. */
 export type RoomMode = 'folders' | 'concepts' | 'path' | 'board';
-const MODES: Array<{ mode: RoomMode; label: string; glyph: string; title: string }> = [
-  { mode: 'folders', label: 'Folders', glyph: '☰', title: 'As a list, like Finder: rooms inside are folders, things are files' },
-  { mode: 'concepts', label: 'Concepts', glyph: '◎', title: 'As the key ideas it is about, each holding its things (ADR 0036)' },
-  { mode: 'path', label: 'Path', glyph: '→', title: 'As an order to study in, from the links you kept' },
-  { mode: 'board', label: 'Board', glyph: '▦', title: 'As a map you arrange: clusters, doors and the lines between them' },
+const MODES: Array<{ mode: RoomMode; label: string; glyph: string; title: string; primary: boolean }> = [
+  { mode: 'folders', label: 'Materials', glyph: '☰', title: 'Rooms inside, sources, threads and notes as a filterable list', primary: true },
+  { mode: 'concepts', label: 'Concepts', glyph: '◎', title: 'Key ideas in a topic tree or study order, with a live inspector', primary: true },
+  { mode: 'path', label: 'Path', glyph: '→', title: 'As an order to study in, from the links you kept', primary: false },
+  { mode: 'board', label: 'Board', glyph: '▦', title: 'As a spatial map you arrange: clusters, doors and lines', primary: false },
 ];
 const isMode = (m: unknown): m is RoomMode => MODES.some((x) => x.mode === m);
 function modeOf(roomId: string): RoomMode {
@@ -221,6 +223,7 @@ export function RoomView({
   // While the room is being read, it is drawn again as summaries come in.
   const reading = view?.reading ?? null;
   const busy = reading?.phase === 'summaries' || reading?.phase === 'links' || reading?.phase === 'concepts' || reading?.phase === 'brief';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: view changes on each poll response and schedules the next 700ms tick while busy
   useEffect(() => {
     if (!busy) return;
     const t = window.setTimeout(() => void load(), 700);
@@ -696,13 +699,78 @@ export function RoomView({
   const members = new Set(room.members as string[]);
   const cards = new Map<string, RoomCard>(view.clusters.flatMap((c) => c.cards.map((x) => [`${x.kind}:${x.id}`, x] as const)));
   const titleOf = (key: string | null) => (key ? (cards.get(key)?.title ?? '') : '');
-  // Suggested links wait in Review; only kept ones are drawn (ADR 0029).
+  // Suggested links and concept proposals share one unified Review queue.
   const suggested = view.itemLinks.filter((l) => l.status === 'suggested');
   const kept = view.itemLinks.filter((l) => l.status === 'accepted');
   // With concepts kept (ADR 0036), Path goes concept by concept.
   // The path, with concepts (ADR 0038): the kept concepts, topic by topic; a topic holds them, it is not a step.
   const keptConcepts = view.concepts.filter((c) => c.status === 'kept' && !isTopic(c, view.concepts));
   const conceptById = new Map(view.concepts.map((c) => [c.id, c]));
+  const suggestedConcepts = view.concepts
+    .filter((c) => c.status === 'suggested')
+    .sort((a, b) => workWeight(b.work) - workWeight(a.work) || a.title.localeCompare(b.title));
+  const suggestedHomes = view.concepts
+    .filter((c) => c.status === 'kept')
+    .flatMap((c) => [
+      ...(c.home?.status === 'suggested' ? [{ c, home: c.home, main: true }] : []),
+      ...c.alsoUnder.filter((h) => h.status === 'suggested').map((home) => ({ c, home, main: false })),
+    ])
+    .filter((x) => conceptById.has(x.home.id));
+  const conceptReviewCount = suggestedConcepts.length + suggestedHomes.length;
+  const totalReview = suggested.length + view.webFinds.length + conceptReviewCount;
+  const hasContent = view.clusters.length > 0 || view.doors.length > 0;
+  const needsAiRead = hasContent && (!view.brief || view.unread > 0 || view.conceptsToRead.materials > 0);
+  const readButtonLabel = busy
+    ? 'Reading…'
+    : !view.brief
+      ? view.unread > 0
+        ? `Read with AI · ${view.unread} new`
+        : 'Read with AI'
+      : view.unread > 0
+        ? `Read with AI · ${view.unread} new`
+        : view.conceptsToRead.materials > 0
+          ? `Update · ${view.conceptsToRead.materials}`
+          : 'Read again';
+  const openRoomMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    openMenu(
+      e,
+      [
+        {
+          label: picking ? 'Hide item picker' : 'Choose what is in it…',
+          onSelect: () => setPicking((p) => !p),
+          testId: 'room-pick',
+        },
+        ...(hasContent && !needsAiRead && !busy
+          ? [{ label: 'Read again with AI', onSelect: () => void startReading(), testId: 'room-read-again' }]
+          : []),
+        {
+          label: 'View as Board (map)',
+          checked: mode === 'board',
+          onSelect: () => show('board'),
+          testId: 'room-mode-board',
+        },
+        {
+          label: 'View as Study path',
+          checked: mode === 'path',
+          onSelect: () => show('path'),
+          testId: 'room-mode-path',
+        },
+        ...(mode === 'board' && blocks(view).length > 1
+          ? [{ label: 'Arrange map', onSelect: arrange, testId: 'room-arrange' }]
+          : []),
+        ...(rooms.rooms.length > 1
+          ? [{ label: 'Merge into…', onSelect: () => setMerging((m) => !m), testId: 'room-merge' }]
+          : []),
+        {
+          label: 'Delete room',
+          onSelect: () => setConfirming(true),
+          testId: 'room-delete',
+        },
+      ],
+      room.title || 'Untitled room',
+    );
+  };
+  const visibleModes = MODES.filter((m) => m.primary || m.mode === mode);
   const topicOf = (c: Concept): Concept | null => {
     let at: Concept | undefined = c;
     for (let i = 0; at?.home && i < 20; i++) at = conceptById.get(at.home.id);
@@ -752,8 +820,9 @@ export function RoomView({
           </p>
         </div>
         <div className="room-actions">
+          {/* biome-ignore lint/a11y/useSemanticElements: a group of buttons, styled as a switch */}
           <div className="room-modes" role="group" aria-label="How to see this room" data-testid="room-modes">
-            {MODES.map((m) => (
+            {visibleModes.map((m) => (
               <button
                 key={m.mode}
                 type="button"
@@ -768,27 +837,44 @@ export function RoomView({
               </button>
             ))}
           </div>
+          {(needsAiRead || busy) && (
+            <button
+              type="button"
+              className={`ai-button${needsAiRead ? ' is-strong' : ''}${busy ? ' is-busy' : ''}`}
+              onClick={() => void startReading()}
+              disabled={busy}
+              data-testid="room-read"
+            >
+              <Orb size="small" />
+              {readButtonLabel}
+            </button>
+          )}
+          {busy && (
+            <button type="button" className="quiet" onClick={() => void stopReading()} title="What was read is kept; the next reading carries on" data-testid="room-read-stop">
+              Stop
+            </button>
+          )}
+          {totalReview > 0 && (
+            <button
+              type="button"
+              className={`ai-button${reviewing ? ' is-strong is-on' : ''}`}
+              onClick={() => setReviewing((r) => !r)}
+              aria-expanded={reviewing}
+              data-testid="room-review-open"
+            >
+              <Orb size="small" />
+              Review {totalReview}
+            </button>
+          )}
           <button
             type="button"
-            className={picking ? 'active' : 'quiet'}
-            onClick={() => setPicking((p) => !p)}
-            aria-expanded={picking}
-            data-testid="room-pick"
+            className="quiet room-more"
+            onClick={openRoomMenu}
+            aria-label="More room actions"
+            title="Choose items, Board, Study path, Merge, Delete"
+            data-testid="room-more"
           >
-            Choose what is in it
-          </button>
-          {mode === 'board' && blocks(view).length > 1 && (
-            <button type="button" className="quiet" onClick={arrange} title="Place every cluster again, in the order they came in" data-testid="room-arrange">
-              Arrange
-            </button>
-          )}
-          {rooms.rooms.length > 1 && (
-            <button type="button" className="quiet" onClick={() => setMerging((m) => !m)} aria-expanded={merging} data-testid="room-merge">
-              Merge into…
-            </button>
-          )}
-          <button type="button" className="quiet" onClick={() => setConfirming(true)} data-testid="room-delete">
-            Delete room
+            ⋯
           </button>
         </div>
       </header>
@@ -929,20 +1015,15 @@ export function RoomView({
           </button>
         </p>
       )}
-      {(view.clusters.length > 0 || view.doors.length > 0) && (
+      {hasContent && (
         <RoomBrief
           view={view}
           busy={busy}
-          suggested={suggested.length + view.webFinds.length}
           onFindSources={async () => {
             await api.findSources(roomId);
             await load();
             setReviewing(true);
           }}
-          reviewing={reviewing}
-          onRead={() => void startReading()}
-          onStop={() => void stopReading()}
-          onReview={() => setReviewing((r) => !r)}
           onOpen={(item) => (item.kind === 'room' ? rooms.openRoom(item.id, through) : onOpen(item.kind, item.id))}
           titles={cards}
         />
@@ -955,20 +1036,37 @@ export function RoomView({
           </button>
         </p>
       )}
-      {reviewing && suggested.length > 0 && (
-        <ReviewLinks
+      {reviewing && totalReview > 0 && (
+        <UnifiedReview
+          concepts={suggestedConcepts}
+          homes={suggestedHomes}
+          allConcepts={view.concepts}
           links={suggested}
+          webFinds={view.webFinds}
           titles={cards}
-          onChange={(id, patch) => void changeLink(id, patch)}
-          onKeepAll={() => void Promise.all(suggested.map((l) => api.updateLink(l.id, { status: 'accepted' }))).then(load, load)}
+          onSelectConcept={(id) => {
+            setConceptOn(id);
+            show('concepts');
+            setReviewing(false);
+          }}
+          onKeepConcept={(id) => void api.keepConcept(id).then(() => rooms.refresh())}
+          onDropConcept={(id) => void api.dropConcept(id).then(() => rooms.refresh())}
+          onKeepHome={(id, parentId) => void api.keepConceptHome(id, parentId).then(() => rooms.refresh())}
+          onDropHome={(id, parentId) => void api.dismissConceptHome(id, parentId).then(() => rooms.refresh())}
+          onKeepAllConcepts={() => void api.keepAllConcepts(roomId).then(() => rooms.refresh())}
+          onChangeLink={(id, patch) => void changeLink(id, patch)}
+          onKeepAllLinks={() => void Promise.all(suggested.map((l) => api.updateLink(l.id, { status: 'accepted' }))).then(load, load)}
+          onKeepEverything={() =>
+            void Promise.all([
+              conceptReviewCount > 0 ? api.keepAllConcepts(roomId) : Promise.resolve(),
+              ...suggested.map((l) => api.updateLink(l.id, { status: 'accepted' })),
+            ]).then(() => rooms.refresh())
+          }
+          onWebChanged={() => void rooms.refresh()}
           onClose={() => setReviewing(false)}
         />
       )}
-      {reviewing && view.webFinds.length > 0 && (
-        <div className="room-review room-review-web" data-testid="room-review-web">
-          <WebFinds key={view.webFinds.map((f) => f.id).join()} finds={view.webFinds} title="Sources for what is still open" onAdded={() => void rooms.refresh()} />
-        </div>
-      )}
+      <div className="room-body">
       {mode === 'folders' && (
         <RoomFolders
           view={view}
@@ -985,7 +1083,7 @@ export function RoomView({
               <p className="empty-title">Nothing in this room yet</p>
               <p className="hint">
                 Drag threads, sources and notes here from the sidebar, or drop files and links from your computer to read
-                them as sources. Or choose what is in it.
+                them as sources. Or open ⋯ to choose what is in it.
               </p>
             </div>
           }
@@ -997,10 +1095,9 @@ export function RoomView({
           selected={conceptOn}
           onSelect={setConceptOn}
           busy={busy}
-          reading={reading}
           onRead={() => void startReading()}
-          onStop={() => void stopReading()}
           onOpen={onOpen}
+          onOpenRoomItem={(item) => (item.kind === 'room' ? rooms.openRoom(item.id, through) : onOpen(item.kind, item.id))}
           onOpenTarget={onOpenTarget}
           onAskAbout={(text) => setAskSeed((s) => ({ text, n: (s?.n ?? 0) + 1 }))}
         />
@@ -1103,6 +1200,7 @@ export function RoomView({
       {/* The map scrolls sideways in its own space: with the Assistant beside it, nothing goes under it. */}
       {mode === 'board' && (
       <div className="room-map" data-testid="room-map">
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a surface things are dropped on */}
       <div
         ref={canvas}
         className={`room-canvas${dropOver ? ' drop-over' : ''}`}
@@ -1282,6 +1380,7 @@ export function RoomView({
       </div>
       </div>
       )}
+      </div>
       <CreateHere
         title={room.title}
         puttingRoom={puttingRoom}
@@ -1330,37 +1429,28 @@ export function RoomView({
 }
 
 /**
- * The room's brief (ADR 0030), the first thing in a room: what the AI made of it (what it adds up to, what is
- * still open, what waits for review), or an invitation to read it; while it reads, how far it is.
+ * The room's brief (ADR 0030), redesigned as a calm, collapsible 1-line bar:
+ * shows the gist and an open-questions pill at a glance; expands on click for
+ * full brief prose, clickable open questions and web source search.
  */
 function RoomBrief({
   view,
   busy,
-  suggested,
   onFindSources,
-  reviewing,
-  onRead,
-  onStop,
-  onReview,
   onOpen,
   titles,
 }: {
   view: RoomViewData;
   busy: boolean;
-  suggested: number;
   onFindSources: () => Promise<void>;
-  reviewing: boolean;
-  onRead: () => void;
-  onStop: () => void;
-  onReview: () => void;
   onOpen: (item: { kind: RoomKind | 'room'; id: string }) => void;
   titles: Map<string, RoomCard>;
 }) {
   const { brief, reading, unread } = view;
+  const [expanded, setExpanded] = useState(false);
+  const [dismissedStatus, setDismissedStatus] = useState<string | null>(null);
   const [finding, setFinding] = useState<string | null>(null);
   const things = view.clusters.reduce((n, c) => n + c.cards.length, 0);
-  // Reading for concepts (ADRs 0037, 0038): one call a piece of a thread or note not read yet, then one for new
-  // names, one to put them in order and one for links.
   const pieces = view.conceptsToRead.pieces;
   const doors = view.doors.length;
   const held = [...(things ? [plural(things, 'thing')] : []), ...(doors ? [plural(doors, 'room')] : [])].join(' · ');
@@ -1377,12 +1467,12 @@ function RoomBrief({
             ? `Reading your threads and notes for concepts: ${Math.min(reading.done, reading.total)} of ${plural(reading.total, 'piece')}…`
             : 'Putting the concepts in order…'
           : reading.phase === 'brief'
-          ? 'Writing the brief: what the room adds up to…'
-          : reading.phase === 'failed'
-            ? reading.error
-            : reading.stopped
-              ? 'Stopped. What was read is kept; Read again carries on from there.'
-              : `Read. ${reading.total ? `${reading.total === 1 ? '1 summary' : `${reading.total} summaries`} written` : 'Nothing new to summarize'}; ${plural(reading.suggested, 'link')} suggested${reading.suggested ? ': in Review, to keep or dismiss' : ''}.${reading.concepts ? ` ${plural(reading.concepts, 'concept')} suggested: in Concepts.` : ''}${reading.error ? ` ${reading.error}` : ''}`;
+            ? 'Writing the brief: what the room adds up to…'
+            : reading.phase === 'failed'
+              ? reading.error
+              : reading.stopped
+                ? 'Stopped. What was read is kept; Read again carries on from there.'
+                : `Read. ${reading.total ? `${reading.total === 1 ? '1 summary' : `${reading.total} summaries`} written` : 'Nothing new to summarize'}; ${plural(reading.suggested, 'link')} suggested${reading.suggested ? ': in Review' : ''}.${reading.concepts ? ` ${plural(reading.concepts, 'concept')} suggested.` : ''}${reading.error ? ` ${reading.error}` : ''}`;
   const progress =
     reading && busy
       ? reading.phase === 'summaries' && reading.total > 0
@@ -1393,120 +1483,131 @@ function RoomBrief({
             ? 0.76 + (reading.total > 0 ? (0.16 * Math.min(reading.done, reading.total)) / reading.total : 0.12)
             : 0.94
       : null;
-  const readButton = (
-    <>
-      <button type="button" className={`ai-button${unread > 0 || !brief ? ' is-strong' : ''}${busy ? ' is-busy' : ''}`} onClick={onRead} disabled={busy} data-testid="room-read">
-        <Orb size="small" />
-        {busy ? 'Reading…' : unread > 0 ? `Read with AI · ${unread} new` : 'Read again'}
-      </button>
-      {busy && (
-        <button type="button" className="quiet" onClick={onStop} title="What was read is kept; the next reading carries on" data-testid="room-read-stop">
-          Stop
-        </button>
-      )}
-    </>
-  );
+  const statusVisible = Boolean(status && (busy || reading?.phase === 'failed' || status !== dismissedStatus));
+  const estCalls = unread + 2 + (pieces > 0 ? pieces + 3 : 0);
+
   return (
-    <section className={`room-brief${busy ? ' is-reading' : ''}${brief ? '' : ' is-empty'}`} aria-label="What the AI made of this room" data-testid="room-brief">
-      <div className="room-brief-main">
-        <div className="room-brief-head">
-          <Orb size="normal" />
-          <div>
-            <p className="room-brief-label">
-              {brief ? `AI · read ${day(brief.at)} · ${held}${brief.fresh ? '' : ' · older: things changed since'}` : 'AI · not read yet'}
-            </p>
-            <h2>{brief ? 'What this room adds up to' : 'Read this room'}</h2>
-          </div>
-        </div>
+    <section
+      className={`room-brief${busy ? ' is-reading' : ''}${brief ? '' : ' is-empty'}${expanded ? ' is-expanded' : ''}`}
+      aria-label="Room brief"
+      data-testid="room-brief"
+    >
+      <div className="room-brief-strip">
+        <Orb size="small" />
         {brief ? (
-          <p className={`room-brief-text${brief.fresh ? '' : ' is-stale'}`} data-testid="room-brief-text">
-            {brief.text}
-          </p>
-        ) : (
-          <p className="room-brief-text is-invite">
-            The AI writes each thing here a short summary, its points linked to the words they come from; then it
-            suggests links between them, and writes the room a brief: what it adds up to, and what is still open.
-            {doors > 0 && ' The rooms in it go in by their own briefs: read them first for a fuller one.'} It uses your
-            model: about {unread + 2 + (pieces > 0 ? pieces + 3 : 0)} calls{pieces > 0 && `, ${pieces} of them reading its threads and notes for concepts`}.
-          </p>
-        )}
-        {status && (
-          <p className={`hint room-status${reading?.phase === 'failed' ? ' is-error' : ''}`} role="status" data-testid="room-reading">
-            {status}
-          </p>
-        )}
-        {progress !== null && (
-          <div className="room-brief-progress" aria-hidden>
-            <span style={{ width: `${Math.round(progress * 100)}%` }} />
-          </div>
-        )}
-      </div>
-      {brief && brief.open.length > 0 && (
-        <div className="room-brief-col" data-testid="room-open">
-          <p className="room-brief-label">Still open</p>
-          <ul>
-            {brief.open.map((o, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
-              <li key={i}>
-                {o.item ? (
-                  <button
-                    type="button"
-                    className="room-open-q"
-                    onClick={() => o.item && onOpen(o.item)}
-                    title={`Open “${titleOfItem(o.item)}”`}
-                    data-testid="room-open-q"
-                  >
-                    {o.question} <span aria-hidden>↗</span>
-                  </button>
-                ) : (
-                  <span>{o.question}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {view.webAvailable && (
+          <>
             <button
               type="button"
-              className="ai-button room-find-sources"
-              disabled={finding === 'busy'}
-              onClick={() => {
-                setFinding('busy');
-                onFindSources().then(
-                  () => setFinding(null),
-                  (err: unknown) => setFinding(err instanceof ApiFailure ? err.message : 'The web could not be searched.'),
-                );
-              }}
-              title="One search of the web for each open question; what it finds waits in Review"
-              data-testid="room-find-sources"
+              className="room-brief-toggle"
+              onClick={() => setExpanded((x) => !x)}
+              aria-expanded={expanded}
+              data-testid="room-brief-toggle"
             >
-              <Orb size="small" />
-              {finding === 'busy' ? 'Searching the web…' : 'Find sources for these'}
+              <span className={`room-brief-line${brief.fresh ? '' : ' is-stale'}`} data-testid="room-brief-text">
+                {brief.text}
+              </span>
+              {!brief.fresh && <span className="room-brief-badge is-stale">older</span>}
+              <span className="room-brief-chevron" aria-hidden>
+                {expanded ? '▾' : '▸'}
+              </span>
+            </button>
+            {brief.open.length > 0 && (
+              <button
+                type="button"
+                className={`room-open-pill${expanded ? ' is-on' : ''}`}
+                onClick={() => setExpanded((x) => !x)}
+                aria-expanded={expanded}
+                data-testid="room-open-pill"
+              >
+                ? {brief.open.length} open
+              </button>
+            )}
+          </>
+        ) : (
+          <p className="room-brief-invite">
+            <strong>Not read with AI yet</strong>
+            <span className="hint">
+              {' · '}about {estCalls} calls{pieces > 0 ? `, ${pieces} for concepts` : ''}
+              {doors > 0 ? ' · sub-rooms join via their briefs' : ''}
+            </span>
+          </p>
+        )}
+      </div>
+      {progress !== null && (
+        <div className="room-brief-progress" aria-hidden>
+          <span style={{ width: `${Math.round(progress * 100)}%` }} />
+        </div>
+      )}
+      {statusVisible && status && (
+        <p className={`hint room-brief-status${reading?.phase === 'failed' ? ' is-error' : ''}`} role="status" data-testid="room-reading">
+          <span>{status}</span>
+          {!busy && (
+            <button type="button" className="quiet inline" onClick={() => setDismissedStatus(status)} aria-label="Dismiss status">
+              ×
             </button>
           )}
-          {finding && finding !== 'busy' && (
-            <p className="hint is-error" role="alert">
-              {finding}
+        </p>
+      )}
+      {brief && expanded && (
+        <div className="room-brief-expanded" data-testid="room-brief-expanded">
+          <div className="room-brief-main">
+            <p className="room-brief-label">
+              AI · read {day(brief.at)} · {held}
+              {brief.fresh ? '' : ' · older: things changed since'}
             </p>
+            <p className={`room-brief-text${brief.fresh ? '' : ' is-stale'}`}>{brief.text}</p>
+          </div>
+          {brief.open.length > 0 && (
+            <div className="room-brief-col" data-testid="room-open">
+              <p className="room-brief-label">Still open</p>
+              <ul>
+                {brief.open.map((o, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
+                  <li key={i}>
+                    {o.item ? (
+                      <button
+                        type="button"
+                        className="room-open-q"
+                        onClick={() => o.item && onOpen(o.item)}
+                        title={`Open “${titleOfItem(o.item)}”`}
+                        data-testid="room-open-q"
+                      >
+                        {o.question} <span aria-hidden>↗</span>
+                      </button>
+                    ) : (
+                      <span>{o.question}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {view.webAvailable && (
+                <button
+                  type="button"
+                  className="ai-button room-find-sources"
+                  disabled={finding === 'busy'}
+                  onClick={() => {
+                    setFinding('busy');
+                    onFindSources().then(
+                      () => setFinding(null),
+                      (err: unknown) => setFinding(err instanceof ApiFailure ? err.message : 'The web could not be searched.'),
+                    );
+                  }}
+                  title="One search of the web for each open question; what it finds waits in Review"
+                  data-testid="room-find-sources"
+                >
+                  <Orb size="small" />
+                  {finding === 'busy' ? 'Searching the web…' : 'Find sources for these'}
+                </button>
+              )}
+              {finding && finding !== 'busy' && (
+                <p className="hint is-error" role="alert">
+                  {finding}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}
-      <div className="room-brief-col room-brief-actions">
-        {suggested > 0 && (
-          <>
-            <p className="room-brief-label">To review</p>
-            <p className="room-brief-count">
-              {suggested - view.webFinds.length > 0 && <>⟷ {plural(suggested - view.webFinds.length, 'link')} suggested</>}
-              {suggested - view.webFinds.length > 0 && view.webFinds.length > 0 && <br />}
-              {view.webFinds.length > 0 && <>❡ {plural(view.webFinds.length, 'source')} from the web</>}
-            </p>
-            <button type="button" className={`ai-button is-strong${reviewing ? ' is-on' : ''}`} onClick={onReview} aria-expanded={reviewing} data-testid="room-review-open">
-              <Orb size="small" />
-              Review {suggested}
-            </button>
-          </>
-        )}
-        {readButton}
-      </div>
     </section>
   );
 }
@@ -2056,65 +2157,165 @@ function LinkEditor({
   );
 }
 
-/** What the AI suggested (ADR 0029): each link with its reason, to keep, change, turn around or dismiss. */
-function ReviewLinks({
+/** One unified Review panel for every AI suggestion in the room: concepts, placements, links, and web finds. */
+function UnifiedReview({
+  concepts,
+  homes,
+  allConcepts,
   links,
+  webFinds,
   titles,
-  onChange,
-  onKeepAll,
+  onSelectConcept,
+  onKeepConcept,
+  onDropConcept,
+  onKeepHome,
+  onDropHome,
+  onKeepAllConcepts,
+  onChangeLink,
+  onKeepAllLinks,
+  onKeepEverything,
+  onWebChanged,
   onClose,
 }: {
+  concepts: Concept[];
+  homes: Array<{ c: Concept; home: NonNullable<Concept['home']>; main: boolean }>;
+  allConcepts: Concept[];
   links: ItemLink[];
+  webFinds: RoomViewData['webFinds'];
   titles: Map<string, RoomCard>;
-  onChange: (id: string, patch: Parameters<typeof api.updateLink>[1]) => void;
-  onKeepAll: () => void;
+  onSelectConcept: (id: string) => void;
+  onKeepConcept: (id: string) => void;
+  onDropConcept: (id: string) => void;
+  onKeepHome: (id: string, parentId?: string) => void;
+  onDropHome: (id: string, parentId?: string) => void;
+  onKeepAllConcepts: () => void;
+  onChangeLink: (id: string, patch: Parameters<typeof api.updateLink>[1]) => void;
+  onKeepAllLinks: () => void;
+  onKeepEverything: () => void;
+  onWebChanged: () => void;
   onClose: () => void;
 }) {
+  const byConceptId = new Map(allConcepts.map((c) => [c.id, c]));
   const title = (r: { kind: RoomKind; id: string }) => titles.get(`${r.kind}:${r.id}`)?.title || 'Untitled';
+  const conceptTotal = concepts.length + homes.length;
+  const total = conceptTotal + links.length + webFinds.length;
   return (
-    <section className="room-review" aria-label="Links the AI suggested" data-testid="room-review">
+    <section className="room-review unified-review" aria-label="AI suggestions to review" data-testid="room-review">
       <header className="room-review-head">
         <Orb size="small" />
-        <strong>Suggested by the AI</strong>
-        <span className="hint">Keep what is right; dismissed ones are not suggested again.</span>
-        <button type="button" className="quiet" onClick={onKeepAll} data-testid="review-keep-all">
-          Keep all
-        </button>
-        <button type="button" className="quiet" onClick={onClose} aria-label="Close">
+        <strong>Review · {plural(total, 'suggestion')}</strong>
+        <span className="hint">Keep what fits; dismissed suggestions stay dismissed.</span>
+        {conceptTotal + links.length > 0 && (
+          <button type="button" className="quiet" onClick={onKeepEverything} data-testid="unified-review-keep-all">
+            Keep all
+          </button>
+        )}
+        <button type="button" className="quiet" onClick={onClose} aria-label="Close review">
           ×
         </button>
       </header>
-      <ul>
-        {links.map((l) => (
-          <li key={l.id} className="review-row" data-testid="review-row" data-link-id={l.id}>
-            <p className="review-says">
-              “{title(l.from)}” <span className={`legend-kind kind-${l.kind}`}>{linkWords(l)}</span> “{title(l.to)}”
-            </p>
-            {l.why && <p className="hint review-why">{l.why}</p>}
-            <div className="review-actions">
-              <button type="button" onClick={() => onChange(l.id, { status: 'accepted' })} data-testid="link-keep">
-                Keep
-              </button>
-              <label>
-                <span className="sr-only">Kind</span>
-                <select value={l.kind} onChange={(e) => onChange(l.id, { kind: e.target.value as LinkKind })} data-testid="link-kind">
-                  {LINK_KINDS.map((k) => (
-                    <option key={k} value={k}>
-                      {LINK_WORDS[k]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button type="button" className="quiet" onClick={() => onChange(l.id, { flip: true })} data-testid="link-flip">
-                Turn around
-              </button>
-              <button type="button" className="quiet" onClick={() => onChange(l.id, { status: 'dismissed' })} data-testid="link-dismiss">
-                Dismiss
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
+      {conceptTotal > 0 && (
+        <div className="unified-review-group" data-testid="unified-review-concepts">
+          <div className="unified-review-subhead">
+            <span>Concepts &amp; placements · {conceptTotal}</span>
+            <button type="button" className="quiet inline" onClick={onKeepAllConcepts} data-testid="unified-keep-concepts">
+              Keep all concepts
+            </button>
+          </div>
+          <ul>
+            {concepts.map((c) => (
+              <li key={c.id} className="review-row" data-testid="unified-review-concept">
+                <p className="review-says">
+                  <button type="button" className="quiet inline review-name" onClick={() => onSelectConcept(c.id)}>
+                    {CONCEPT_GLYPH} {c.title}
+                  </button>
+                  <span className="hint">
+                    {' · '}
+                    {isTopic(c, allConcepts) ? 'topic' : c.home ? `${HOW_WORDS[c.home.how]} ${byConceptId.get(c.home.id)?.title ?? ''}` : 'top level'}
+                    {!isTopic(c, allConcepts) && ` · ${workLine(c)}`}
+                  </span>
+                </p>
+                <div className="review-actions">
+                  <button type="button" onClick={() => onKeepConcept(c.id)} data-testid="unified-concept-keep">
+                    Keep
+                  </button>
+                  <button type="button" className="quiet" onClick={() => onDropConcept(c.id)} data-testid="unified-concept-drop">
+                    Not this
+                  </button>
+                </div>
+              </li>
+            ))}
+            {homes.map(({ c, home, main }) => (
+              <li key={`${c.id}>${home.id}`} className="review-row" data-testid="unified-review-home">
+                <p className="review-says">
+                  <button type="button" className="quiet inline review-name" onClick={() => onSelectConcept(c.id)}>
+                    ↳ {c.title}
+                  </button>
+                  <span className="hint">
+                    {' '}
+                    {HOW_WORDS[home.how]} {byConceptId.get(home.id)?.title}
+                    {main ? '' : ' (also)'}
+                  </span>
+                </p>
+                <div className="review-actions">
+                  <button type="button" onClick={() => onKeepHome(c.id, home.id)}>
+                    Keep
+                  </button>
+                  <button type="button" className="quiet" onClick={() => onDropHome(c.id, home.id)}>
+                    Not this
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {links.length > 0 && (
+        <div className="unified-review-group" data-testid="unified-review-links">
+          <div className="unified-review-subhead">
+            <span>Links between materials · {links.length}</span>
+            <button type="button" className="quiet inline" onClick={onKeepAllLinks} data-testid="review-keep-all">
+              Keep all links
+            </button>
+          </div>
+          <ul>
+            {links.map((l) => (
+              <li key={l.id} className="review-row" data-testid="review-row" data-link-id={l.id}>
+                <p className="review-says">
+                  “{title(l.from)}” <span className={`legend-kind kind-${l.kind}`}>{linkWords(l)}</span> “{title(l.to)}”
+                </p>
+                {l.why && <p className="hint review-why">{l.why}</p>}
+                <div className="review-actions">
+                  <button type="button" onClick={() => onChangeLink(l.id, { status: 'accepted' })} data-testid="link-keep">
+                    Keep
+                  </button>
+                  <label>
+                    <span className="sr-only">Kind</span>
+                    <select value={l.kind} onChange={(e) => onChangeLink(l.id, { kind: e.target.value as LinkKind })} data-testid="link-kind">
+                      {LINK_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {LINK_WORDS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button type="button" className="quiet" onClick={() => onChangeLink(l.id, { flip: true })} data-testid="link-flip">
+                    Turn around
+                  </button>
+                  <button type="button" className="quiet" onClick={() => onChangeLink(l.id, { status: 'dismissed' })} data-testid="link-dismiss">
+                    Dismiss
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {webFinds.length > 0 && (
+        <div className="unified-review-group room-review-web" data-testid="room-review-web">
+          <WebFinds key={webFinds.map((f) => f.id).join()} finds={webFinds} title="Sources for what is still open" onAdded={onWebChanged} />
+        </div>
+      )}
     </section>
   );
 }

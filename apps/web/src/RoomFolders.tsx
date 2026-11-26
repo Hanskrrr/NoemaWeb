@@ -84,6 +84,7 @@ export function RoomFolders({
   const items = useItems();
   const roomId = view.room.id;
   const [sort, setSort] = useState<FolderSort>(() => storage.getJson(keys.foldersSort, DEFAULT_SORT));
+  const [kindFilter, setKindFilter] = useState<'all' | 'source' | 'thread' | 'note' | 'open'>('all');
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [inner, setInner] = useState<Map<string, RoomViewData>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
@@ -215,7 +216,30 @@ export function RoomFolders({
     }
     return out;
   };
-  const rows = rowsOf(view, 0, [roomId], roomId);
+  const allCards = view.clusters.flatMap((c) => c.cards);
+  const openBriefKeys = new Set(
+    (view.brief?.open ?? []).flatMap((o) => (o.item && o.item.kind !== 'room' ? [`${o.item.kind}:${o.item.id}`] : [])),
+  );
+  const counts = {
+    source: allCards.filter((c) => c.kind === 'source').length,
+    thread: allCards.filter((c) => c.kind === 'thread').length,
+    note: allCards.filter((c) => c.kind === 'note').length,
+    open: allCards.filter((c) => (c.kind !== 'note' && c.marks.open > 0) || openBriefKeys.has(`${c.kind}:${c.id}`)).length,
+  };
+  const treeRows = rowsOf(view, 0, [roomId], roomId);
+  const rows =
+    kindFilter === 'all'
+      ? treeRows
+      : sortRows(
+          allCards
+            .filter((c) =>
+              kindFilter === 'open'
+                ? (c.kind !== 'note' && c.marks.open > 0) || openBriefKeys.has(`${c.kind}:${c.id}`)
+                : c.kind === kindFilter,
+            )
+            .map((c) => fileRow(view, c, 0, [roomId], `${roomId}/f`, roomId)),
+          sort,
+        );
   const at = rows.findIndex((r) => r.id === selected);
   const current = at >= 0 ? rows[at] : undefined;
 
@@ -398,6 +422,64 @@ export function RoomFolders({
         }}
         data-testid="folders-list"
       >
+        {allCards.length > 0 && (
+          // biome-ignore lint/a11y/useSemanticElements: compact filter pill group above the materials list
+          <div className="folders-filters" role="group" aria-label="Filter materials" data-testid="folders-filters">
+            <button
+              type="button"
+              className={kindFilter === 'all' ? 'is-on' : ''}
+              aria-pressed={kindFilter === 'all'}
+              onClick={() => setKindFilter('all')}
+              data-testid="folders-filter-all"
+            >
+              All
+            </button>
+            {counts.source > 0 && (
+              <button
+                type="button"
+                className={kindFilter === 'source' ? 'is-on' : ''}
+                aria-pressed={kindFilter === 'source'}
+                onClick={() => setKindFilter('source')}
+                data-testid="folders-filter-source"
+              >
+                Sources · {counts.source}
+              </button>
+            )}
+            {counts.thread > 0 && (
+              <button
+                type="button"
+                className={kindFilter === 'thread' ? 'is-on' : ''}
+                aria-pressed={kindFilter === 'thread'}
+                onClick={() => setKindFilter('thread')}
+                data-testid="folders-filter-thread"
+              >
+                Threads · {counts.thread}
+              </button>
+            )}
+            {counts.note > 0 && (
+              <button
+                type="button"
+                className={kindFilter === 'note' ? 'is-on' : ''}
+                aria-pressed={kindFilter === 'note'}
+                onClick={() => setKindFilter('note')}
+                data-testid="folders-filter-note"
+              >
+                Notes · {counts.note}
+              </button>
+            )}
+            {counts.open > 0 && (
+              <button
+                type="button"
+                className={`is-open-filter${kindFilter === 'open' ? ' is-on' : ''}`}
+                aria-pressed={kindFilter === 'open'}
+                onClick={() => setKindFilter('open')}
+                data-testid="folders-filter-open"
+              >
+                ? Still open · {counts.open}
+              </button>
+            )}
+          </div>
+        )}
         <div className="folders-head" role="presentation">
           {COLUMNS.map((c) =>
             c.col ? (
@@ -433,6 +515,7 @@ export function RoomFolders({
               : draggableItem({ kind: r.card?.kind ?? 'thread', id: r.card?.id ?? '', title: r.title });
           return (
             // biome-ignore lint/a11y/useSemanticElements: a row of a tree
+            // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter on the tree drive selection and opening
             <div
               key={r.id}
               role="treeitem"

@@ -117,9 +117,10 @@ test('a room opens in Folders: a room inside opens in place, a thing in two room
   await expect(page.getByTestId('note')).toBeVisible();
   await expect(page.getByTestId('note-rename')).toContainText('Activation notes');
 
-  // The Board, remembered for this room after a reload; a room not seen yet opens in the way last chosen.
+  // The Board (opened via the room menu), remembered for this room after a reload; a room not seen yet opens in the way last chosen.
   await page.goto(`/#/room/${big}`);
-  await page.getByTestId('room-mode-board').click();
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-mode-board').click();
   await expect(page.getByTestId('room-canvas')).toBeVisible();
   await page.reload();
   await expect(page.getByTestId('room-canvas')).toBeVisible();
@@ -188,7 +189,8 @@ test('Path: the order to study a room in, from the links kept; side by side what
     { kind: 'source', id: syllabus },
   ]);
   await page.goto(`/#/room/${big}`);
-  await page.getByTestId('room-mode-path').click();
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-mode-path').click();
   // Nothing kept yet: no order, and it says how one comes.
   await expect(page.getByTestId('path-empty')).toContainText('The path is made from the links you keep');
 
@@ -296,13 +298,10 @@ test('Concepts: read from threads and notes only, in levels (a topic holds conce
   await page.getByTestId('concepts-read').click();
   const nodes = page.getByTestId('concept-node');
   await expect(nodes).toHaveCount(3);
-  // Three concepts in a topic the AI suggests (its heading dashed until kept); a kind of one says so on its card.
-  await expect(page.getByTestId('concepts-bar')).toHaveText('3 concepts in 1 topic · your 5 things · 4 to review');
+  // Three concepts in a suggested topic; the child sits indented directly under its parent in the outline.
   await expect(topic(page, 'Glowfin winters basics')).toHaveAttribute('data-status', 'suggested');
   await expect(inTopic(page, 'Glowfin winters basics')).toHaveCount(3);
-  await expect(node(page, 'spring moss blanket').getByTestId('concept-under')).toHaveText('a kind of moss blanket · suggested');
-  // In the topic, laid out by what comes first: a kind of a concept after it.
-  await expect(page.getByTestId('concepts-lane').last().getByTestId('concept-node')).toContainText(['spring moss blanket']);
+  await expect(node(page, 'spring moss blanket')).toHaveAttribute('data-depth', '1');
   const review = page.getByTestId('concepts-review');
   await expect(review.getByTestId('review-idea')).toHaveText([/winter den/, /^\W*moss blanket/, /spring moss blanket/, /Glowfin winters basics/]);
   await expect(review.getByTestId('review-idea').nth(2)).toContainText('a kind of moss blanket');
@@ -311,16 +310,14 @@ test('Concepts: read from threads and notes only, in levels (a topic holds conce
   await expect(page.getByTestId('tray-item')).toHaveCount(2);
   await expect(page.getByTestId('tray-item').filter({ hasText: 'Glowfin almanac' })).toHaveCount(1);
 
-  // Not this: gone. The topic kept; then the rest.
-  await review.getByTestId('review-idea').filter({ hasText: 'spring moss blanket' }).getByTestId('review-not-this').click();
+  // Not this: gone. The topic kept from Review; then the rest.
+  await review.getByTestId('review-idea').filter({ has: page.locator('.review-name', { hasText: 'spring moss blanket' }) }).getByTestId('review-not-this').click();
   await expect(nodes).toHaveCount(2);
-  await expect(page.getByTestId('concepts-bar')).toHaveText('2 concepts in 1 topic · your 5 things · 3 to review');
-  await topic(page, 'Glowfin winters basics').getByTestId('topic-keep').click();
+  await review.getByTestId('review-idea').filter({ has: page.locator('.review-name', { hasText: 'Glowfin winters basics' }) }).getByTestId('review-keep').click();
   await expect(topic(page, 'Glowfin winters basics')).toHaveAttribute('data-status', 'kept');
   await expect(review.getByTestId('review-idea')).toHaveCount(2);
   await page.getByTestId('concepts-keep-all').click();
-  await expect(page.getByTestId('concepts-bar')).toHaveText('2 concepts in 1 topic · your 5 things');
-  await expect(review).toContainText('Choose a concept to see');
+  await expect(review).toContainText('Choose a concept on the left');
 
   // A concept: where it is in the tree, your work on it, the words that define it, and where your sources use its words.
   await pick(page, 'moss blanket');
@@ -350,31 +347,29 @@ test('the cards: a concept put under another (by its list, or its card dragged o
   await request.post(`/api/rooms/${big}/concepts/keep`, { headers: H });
   await page.goto(`/#/room/${big}`);
   await page.getByTestId('room-mode-concepts').click();
-  await expect(page.getByTestId('concepts-bar')).toHaveText('3 concepts in 1 topic · your 5 things');
+  await expect(page.getByTestId('concept-node')).toHaveCount(3);
   const drawer = page.getByTestId('concept-drawer');
   const status = page.getByTestId('concepts-status');
   const nodes = page.getByTestId('concept-node');
 
-  // Put under by its list: a kind of it; then in no topic, under nothing.
+  // Put under by its list: nested directly under reed burrow; then in no topic, under nothing.
   await pick(page, 'fern quilt');
   await drawer.getByTestId('concept-put-under').selectOption({ label: 'reed burrow' });
   await expect(drawer.getByTestId('concept-home')).toContainText('reed burrow');
-  await expect(node(page, 'fern quilt').getByTestId('concept-under')).toHaveText('a kind of reed burrow');
+  await expect(node(page, 'fern quilt')).toHaveAttribute('data-depth', '1');
   await drawer.getByTestId('concept-put-under').selectOption({ label: 'Nothing: in no topic' });
   await expect(drawer.getByTestId('concept-home')).toHaveText('In no topic, under no concept');
   await expect(inTopic(page, 'In no topic')).toContainText(['fern quilt']);
-  // A card dragged onto another: under it.
+  // A concept row dragged onto another: nested under it (compact outline needs no mid-drag scroll).
   await drag(page, node(page, 'summer fern quilt'), node(page, 'reed burrow'));
   await expect(status).toContainText('“summer fern quilt” is under “reed burrow” now.');
-  await expect(node(page, 'summer fern quilt').getByTestId('concept-under')).toHaveText('a kind of reed burrow');
-  // Onto a topic's heading: in it (the window tall enough for both to be seen as the card is carried).
-  await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.getByTestId('concepts-find').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await expect(node(page, 'summer fern quilt')).toHaveAttribute('data-depth', '1');
+  // Onto a topic's heading: in it.
   await drag(page, node(page, 'fern quilt'), topic(page, 'Glowfin summers basics'));
   await expect(status).toContainText('“fern quilt” is in “Glowfin summers basics” now.');
   await expect(inTopic(page, 'Glowfin summers basics')).toHaveCount(3);
 
-  // Found by name: only the cards that match; then all again.
+  // Found by name: only the rows that match; then all again.
   await page.getByTestId('concepts-find').fill('burrow');
   await expect(nodes).toHaveCount(1);
   await expect(page.getByTestId('concepts-found')).toContainText('1 concept found');
@@ -398,9 +393,9 @@ test('the cards: a concept put under another (by its list, or its card dragged o
   await page.getByTestId('concept-new-title').fill('quilt');
   await page.getByTestId('concept-new-title').press('Enter');
   await expect(drawer.getByTestId('concept-rename')).toContainText('quilt');
-  await expect(node(page, 'quilt')).toContainText('Nothing under it yet');
+  await expect(node(page, 'quilt')).toContainText('empty');
   await drawer.getByTestId('concept-find').click();
-  await expect(status).toContainText(/Found for “quilt”: .*dashed until you keep them\./);
+  await expect(status).toContainText(/Found for “quilt”: .*waiting for you to keep\./);
   await expect(drawer.getByTestId('concept-scope')).toContainText('Fake scope: what “quilt” covers.');
   const found = drawer.getByTestId('concept-place').filter({ hasText: 'found for it' });
   const n = await found.count();
@@ -408,14 +403,15 @@ test('the cards: a concept put under another (by its list, or its card dragged o
   await found.first().getByTestId('concept-place-keep').click();
   await expect(drawer.getByTestId('concept-place').filter({ hasText: 'found for it' })).toHaveCount(n - 1);
 
-  // Folders: a topic is a folder of its concepts; a concept of its things.
+  // Materials (Folders): a topic is a folder of its concepts; a concept of its things.
   await page.getByTestId('room-mode-folders').click();
   const topicRow = page.locator('[data-testid=folder-row][data-key^="concept:"]').filter({ hasText: 'Glowfin summers basics' });
   await expect(topicRow).toContainText('Topic');
   await topicRow.getByTestId('folder-toggle').click();
   await expect(page.locator('[data-testid=folder-row][data-depth="1"] .folders-title')).toContainText(['reed burrow']);
-  // Path: by topic.
-  await page.getByTestId('room-mode-path').click();
+  // Path (via room menu): by topic.
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-mode-path').click();
   await expect(page.getByTestId('path-topic').first()).toContainText('Glowfin summers basics');
 });
 
@@ -434,7 +430,7 @@ test('a concept is split, merged back, linked by hand, asked about, and made a r
   const nodes = page.getByTestId('concept-node');
   await expect(nodes).toHaveCount(3);
   await page.getByTestId('concepts-keep-all').click();
-  await expect(page.getByTestId('concepts-bar')).toHaveText('3 concepts in 1 topic · your 3 things');
+  await expect(page.getByTestId('concepts-review')).toContainText('Room overview');
   const drawer = page.getByTestId('concept-drawer');
 
   // Split: "Salt crust" to a new concept; the words stay with the thing.
@@ -510,8 +506,8 @@ test('a thread that grows is read again, only what changed; a concept shows from
   // The thread grows: the room says so, and Update reads that thread again.
   await asked(request, thread, 'Where does **lantern moss** grow best?');
   await page.reload();
-  await expect(page.getByTestId('concepts-changed')).toContainText('1 material changed since its concepts were read');
-  await expect(page.getByTestId('concepts-read')).toHaveText(/Update/);
+  await expect(page.getByTestId('concepts-changed')).toContainText('1 material changed since concepts were read');
+  await expect(page.getByTestId('room-read')).toHaveText(/Update|Read with AI/);
   await page.getByTestId('concepts-update').click();
   await expect(page.getByTestId('concepts-changed')).toHaveCount(0);
   await pick(page, 'lantern moss');
@@ -566,8 +562,9 @@ test('a thread that grows is read again, only what changed; a concept shows from
   await pick(page, 'lantern moss');
   const yours = drawer.getByTestId('concept-place').filter({ hasText: 'you put it here' });
   await expect(yours).toContainText('“It grows on old stones in the shade.”');
-  await page.getByTestId('concepts-read').click();
-  await expect(page.getByTestId('concepts-read')).toHaveText(/Read again/);
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-read-again').click();
+  await expect(page.getByTestId('room-reading')).toContainText('Read.');
   await expect(yours).toHaveCount(1);
 });
 
@@ -596,4 +593,78 @@ test('a topic with many concepts shows the most worked with; the rest fold under
   await expect(cards).toHaveCount(8);
   await page.getByTestId('concepts-find').fill('onyx');
   await expect(page.getByTestId('concept-node')).toHaveText([/onyx/]);
+});
+
+test('calm room workspace: collapsible brief, unified Review, Materials filters, and Concepts Study order with directional links', async ({
+  page,
+  request,
+}) => {
+  const { room: big } = await glowfins(request, { cover: 'cloud cap', kind: 'summer cloud cap', den: 'reed cradle', title: 'Glowfin calm' });
+  const extra = await noteWith(request, 'Ice chamber', '**Ice chamber** is a cold tunnel dug off a **reed cradle**.');
+  await request.post(`/api/rooms/${big}/items`, { data: { items: [{ kind: 'note', id: extra }] }, headers: H });
+  await request.post(`/api/rooms/${big}/read`, { headers: H });
+  await expect.poll(async () => (await (await request.get(`/api/rooms/${big}`)).json()).reading?.phase, { timeout: 30_000 }).toBe('done');
+
+  // Add an explicit strictly ONE-WAY link: ice chamber -> builds-on -> reed cradle
+  const view = await (await request.get(`/api/rooms/${big}`)).json();
+  const chamber = view.concepts.find((c: { title: string }) => c.title.toLowerCase() === 'ice chamber');
+  const cradle = view.concepts.find((c: { title: string }) => c.title.toLowerCase() === 'reed cradle');
+  await request.post(`/api/rooms/${big}/concept-links`, {
+    data: { id: ulidish(), from: chamber.id, to: cradle.id, kind: 'builds-on' },
+    headers: H,
+  });
+
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto(`/#/room/${big}`);
+
+  // 1. Brief starts collapsed to 1 line; open-questions pill expands it.
+  await expect(page.getByTestId('room-brief-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('room-brief-expanded')).toHaveCount(0);
+  await page.getByTestId('room-open-pill').click();
+  await expect(page.getByTestId('room-brief-expanded')).toBeVisible();
+  await page.getByTestId('room-brief-toggle').click();
+  await expect(page.getByTestId('room-brief-expanded')).toHaveCount(0);
+
+  // 2. Materials filter pills filter cleanly by kind and open status.
+  await page.getByTestId('room-mode-folders').click();
+  await expect(page.getByTestId('folders-filters')).toBeVisible();
+  await page.getByTestId('folders-filter-source').click();
+  await expect(page.getByTestId('folder-row')).toHaveCount(1);
+  await expect(page.getByTestId('folder-row').first()).toContainText('Glowfin almanac');
+  await page.getByTestId('folders-filter-all').click();
+
+  // 3. Unified Review combines concepts AND links in one place, and Keep all clears both.
+  await page.getByTestId('room-review-open').click();
+  await expect(page.getByTestId('unified-review-concepts')).toBeVisible();
+  await expect(page.getByTestId('unified-review-links')).toBeVisible();
+  await page.getByTestId('unified-review-keep-all').click();
+  await expect(page.getByTestId('room-review-open')).toHaveCount(0);
+
+  // 4. Concepts master-detail: accurate directional links (one-way is NOT "linked both ways"),
+  // Study order numbers steps, topic fold works in BOTH modes, and inspector sits beside the outline.
+  await page.getByTestId('room-mode-concepts').click();
+  await expect(node(page, 'ice chamber').getByTestId('concept-rel')).toContainText(['builds on reed cradle']);
+  await expect(node(page, 'reed cradle').getByTestId('concept-rel')).toContainText(['needed for ice chamber']);
+  await expect(node(page, 'reed cradle')).not.toContainText('linked both ways with ice chamber');
+
+  // Clicking a concept shows the inspector immediately beside the outline (same vertical band, to the right).
+  await pick(page, 'cloud cap');
+  const [rowBox, drawerBox] = await Promise.all([node(page, 'cloud cap').boundingBox(), page.getByTestId('concept-drawer').boundingBox()]);
+  expect(rowBox && drawerBox && drawerBox.x > rowBox.x + rowBox.width - 10).toBe(true);
+
+  // Keyboard ArrowDown steps selection to the next row.
+  await node(page, 'cloud cap').focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByTestId('concept-drawer').getByTestId('concept-rename')).not.toContainText(/^cloud cap$/);
+
+  // Study order numbers steps, and topic folding still works inside Study order.
+  await page.getByTestId('concepts-order-order').click();
+  await expect(page.getByTestId('concept-step').first()).toBeVisible();
+  const toggle = topic(page, 'Glowfin calm basics').getByTestId('concepts-topic-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('concept-node')).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 });

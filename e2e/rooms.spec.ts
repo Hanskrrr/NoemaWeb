@@ -116,7 +116,8 @@ test('in a room, you choose what is in it; a card held a moment lifts its cluste
   const b = await addNote(request, 'Softmax note');
   await page.goto('/');
   await makeRoom(page, 'Transformers');
-  await page.getByTestId('room-pick').click();
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-pick').click();
   const picker = page.getByTestId('room-picker');
   await picker.getByTestId('room-picker-filter').fill('attention');
   await picker.locator(`[data-testid=room-picker-row][data-id="${a}"] input`).check();
@@ -205,7 +206,8 @@ test('read with AI: summaries whose points open the words they quote; suggested 
   await expect(page.getByTestId('room-read')).toHaveText('Read with AI · 2 new');
   await page.getByTestId('room-read').click();
   await expect(page.getByTestId('room-reading')).toContainText('Read. 2 summaries written; 1 link suggested');
-  await expect(page.getByTestId('room-read')).toHaveText('Read again');
+  // Once up to date, Read again lives quietly in the room menu rather than crowding the header.
+  await expect(page.getByTestId('room-read')).toHaveCount(0);
 
   // A summary on each card; its first point opens the source at the words it quotes.
   const card = page.locator(`[data-testid=room-card][data-id="${a}"]`);
@@ -247,7 +249,8 @@ test('read with AI: summaries whose points open the words they quote; suggested 
   await expect(label).toHaveCount(0);
 
   // Drawn from the menu: right-click, Link to…, pick the other card; the AI chooses what it means.
-  await page.getByTestId('room-pick').click();
+  await page.getByTestId('room-more').click();
+  await page.getByTestId('context-menu').getByTestId('room-pick').click();
   await page.locator(`[data-testid=room-picker-row][data-id="${c}"] input`).check();
   const noteCard = page.locator(`[data-testid=room-card][data-id="${c}"]`);
   await expect(noteCard).toBeVisible();
@@ -378,16 +381,14 @@ test('a room you work in: its brief and what is still open; asked, written and a
     headers: H,
   });
   await page.goto(`/#/room/${room}`);
-  // Not read yet: the brief invites reading, and says what it costs.
+  // Not read yet: a calm 1-line strip states the estimated call cost; Read with AI sits once in the header.
   const brief = page.getByTestId('room-brief');
-  await expect(brief).toContainText('Read this room');
-  // Two summaries, the links and the brief; the note read for its concepts (not the source), then their names,
-  // their places in the tree and their links.
-  await expect(brief).toContainText('about 8 calls, 1 of them reading its threads and notes for concepts');
-  await brief.getByTestId('room-read').click();
+  await expect(brief).toContainText('Not read with AI yet');
+  await expect(brief).toContainText('about 8 calls, 1 for concepts');
+  await page.getByTestId('room-read').click();
   await expect(page.getByTestId('room-brief-text')).toHaveText('Fake brief of “ML systems”: 2 things, read in order.');
-  await expect(brief).toContainText('What this room adds up to');
-  // What is still open opens the thing it is open in.
+  // Collapsed by default; clicking the open-questions pill expands Still open.
+  await page.getByTestId('room-open-pill').click();
   const open = page.getByTestId('room-open-q');
   await expect(open).toContainText('What is still unclear about');
   await open.first().click();
@@ -425,9 +426,9 @@ test('a room you work in: its brief and what is still open; asked, written and a
   await page.getByTestId('source-add').click();
   await expect(page.getByTestId('room-card').filter({ hasText: 'Mixed precision' })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`#/room/${room}`));
-  // Something new: the brief is older, and Read with AI says how many are new.
-  await expect(brief).toContainText('older: things changed since');
-  await expect(brief.getByTestId('room-read')).toContainText('new');
+  // Something new: the brief marks itself older, and Read with AI returns to the header with the new count.
+  await expect(brief).toContainText('older');
+  await expect(page.getByTestId('room-read')).toContainText('new');
 });
 
 test('sources from the web: asked in a room, it searches when the question needs it and offers pages; for what is still open too; the web can be off', async ({
@@ -460,10 +461,11 @@ test('sources from the web: asked in a room, it searches when the question needs
   await expect(page.getByTestId('context-part').filter({ hasText: 'Your question, with what was found on the web' })).toHaveCount(1);
   await page.keyboard.press('Escape');
 
-  // Back in the room: read it, then find sources for what is still open; they wait in Review.
+  // Back in the room: read it, expand open questions, then find sources; they wait in Review.
   await page.getByTestId('room-trail-room').click();
   await page.getByTestId('room-read').click();
   await expect(page.getByTestId('room-brief-text')).toContainText('Fake brief');
+  await page.getByTestId('room-open-pill').click();
   await page.getByTestId('room-find-sources').click();
   const review = page.getByTestId('room-review-web');
   await expect(review.getByTestId('web-find')).toHaveCount(3);

@@ -1,14 +1,7 @@
-// A room by its concepts (ADRs 0036 to 0038): the key ideas its threads and
-// notes discuss, as cards, topic by topic. In a topic, cards are laid out in
-// lanes by what comes first (what builds on what; a kind or part of a concept
-// after it), with the lines between them. A concept belongs to the notebook:
-// its card says how many materials discuss it and in how many places, and its
-// drawer lists each material with its places, where its words appear in the
-// sources, what it is under and what is inside it. New ideas and new places
-// wait in Review. When threads or notes change, the bar says so: Update reads
-// only what changed. Drag a thing onto a concept to move it there (its places go
-// with it; with ⌥ it stays in both), or a concept onto another, or onto a
-// topic, to put it there.
+// A room by its concepts (ADRs 0036–0038), structured as a calm master–detail
+// workspace: a compact indented topic outline (or numbered study order) on the
+// left, and a persistent sticky inspector (concept detail, or review/overview)
+// on the right.
 
 import {
   type Concept,
@@ -20,33 +13,32 @@ import {
   type LinkKind,
   type RoomItemRef,
   type RoomKind,
-  type RoomReading,
   type RoomView as RoomViewData,
   ulid,
   type VaultTarget,
-  pathOrder,
   workWeight,
 } from '@noema/core';
-import { type DragEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ApiFailure, api } from './api.ts';
 import { openMenu } from './ContextMenu.tsx';
+import { type ConceptOutlineRow, type ConceptsOrder, buildStudyOrder, buildTopicTree, conceptRelations } from './conceptsView.ts';
 import { draggableItem, draggedFrom, droppedItem, FROM_ROOM_MIME, isItemDrag } from './drag.ts';
 import { EditableTitle } from './EditableTitle.tsx';
 import { deleteItems, useItems } from './itemMenu.ts';
 import { Orb } from './LivingFrame.tsx';
 import { roomMenu, useRooms } from './Rooms.tsx';
 import { asRead, CONCEPT_GLYPH, GLYPH, plural, type RoomCard, refOf } from './roomText.ts';
+import { keys, storage } from './storage.ts';
 
 const QUOTE_FROM: Record<VaultTarget['kind'], string> = { thread: 'your thread', source: 'your source', note: 'your note' };
 const ROLE_WORD: Record<ConceptPlace['role'], string> = { defines: 'defines it', explains: 'explains it', uses: 'uses it', example: 'an example', asks: 'asks about it' };
 const CONCEPT_LINK_CHOICES: LinkKind[] = ['builds-on', 'contrasts-with', 'example-of', 'explains'];
-const LANES = ['Start here', 'Builds on it', 'Goes further'];
-/** Cards shown in a topic before the rest fold away, the most worked with first. */
+/** Concepts shown in a topic before the rest fold away, the most worked with first. */
 const SHOWN_IN_TOPIC = 8;
-/** A concept card being dragged, to put it under another concept or in a topic. */
+/** A concept row being dragged, to put it under another concept or in a topic. */
 const CONCEPT_MIME = 'application/x-noema-concept';
 const isConceptDrag = (e: DragEvent) => e.dataTransfer.types.includes(CONCEPT_MIME);
-type Box = { x: number; y: number; w: number; h: number };
+const isOrder = (x: unknown): x is ConceptsOrder => x === 'topic' || x === 'order';
 
 /** A topic: a concept that holds others and no thing of its own (ADR 0038). */
 export const isTopic = (c: Concept, all: readonly Concept[]) => c.members.length === 0 && all.some((o) => o.home?.id === c.id);
@@ -56,10 +48,9 @@ export function RoomConcepts({
   selected,
   onSelect,
   busy,
-  reading,
   onRead,
-  onStop,
   onOpen,
+  onOpenRoomItem,
   onOpenTarget,
   onAskAbout,
 }: {
@@ -67,11 +58,10 @@ export function RoomConcepts({
   selected: string | null;
   onSelect: (id: string | null) => void;
   busy: boolean;
-  reading: RoomReading | null;
   /** Read the room with AI: summaries, links, concepts (only what changed), brief. */
   onRead: () => void;
-  onStop: () => void;
   onOpen: (kind: RoomKind, id: string) => void;
+  onOpenRoomItem: (item: { kind: RoomKind | 'room'; id: string }) => void;
   onOpenTarget: (target: VaultTarget) => void;
   /** Start a question in the room about something. */
   onAskAbout: (text: string) => void;
@@ -83,30 +73,39 @@ export function RoomConcepts({
   const [status, setStatus] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
   const [finding, setFinding] = useState('');
-  /** Topics folded shut, and topics showing all their cards. */
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const [moreOpen, setMoreOpen] = useState<ReadonlySet<string>>(new Set());
-  const [boxes, setBoxes] = useState<Map<string, Box>>(new Map());
-  const board = useRef<HTMLDivElement>(null);
+  const [trayOpen, setTrayOpen] = useState(true);
+  const [order, setOrder] = useState<ConceptsOrder>(() => {
+    const saved = storage.get(keys.conceptsOrder);
+    return isOrder(saved) ? saved : 'topic';
+  });
+  const outlineRef = useRef<HTMLDivElement>(null);
+
+  const chooseOrder = (next: ConceptsOrder) => {
+    setOrder(next);
+    storage.set(keys.conceptsOrder, next);
+  };
 
   const cards = new Map<string, RoomCard>(view.clusters.flatMap((c) => c.cards.map((x) => [`${x.kind}:${x.id}`, x] as const)));
   const all = view.concepts;
   const byId = new Map(all.map((c) => [c.id, c]));
   const ideas = all.filter((c) => !isTopic(c, all));
-  const topics = all.filter((c) => isTopic(c, all));
   const current = (selected && byId.get(selected)) || null;
   const under = new Set(all.flatMap((c) => c.members as string[]));
   const tray = [...cards.keys()].filter((k) => !under.has(k));
   const shown = new Set(all.map((c) => c.id));
   const links = view.conceptLinks.filter((l) => shown.has(l.from) && shown.has(l.to));
-  /** The other concepts that hold a thing. */
   const alsoUnder = (key: string, except: string) => all.filter((c) => c.id !== except && (c.members as string[]).includes(key));
 
-  // Review (ADR 0038): new ideas and new places, the most worked with first; and things that connect to nothing here.
+  // Pending concept review items, ordered by learner work weight.
   const newIdeas = all.filter((c) => c.status === 'suggested').sort((a, b) => workWeight(b.work) - workWeight(a.work) || a.title.localeCompare(b.title));
   const newPlaces = all
     .filter((c) => c.status === 'kept')
-    .flatMap((c) => [...(c.home?.status === 'suggested' ? [{ c, home: c.home, main: true }] : []), ...c.alsoUnder.filter((h) => h.status === 'suggested').map((home) => ({ c, home, main: false }))])
+    .flatMap((c) => [
+      ...(c.home?.status === 'suggested' ? [{ c, home: c.home, main: true }] : []),
+      ...c.alsoUnder.filter((h) => h.status === 'suggested').map((home) => ({ c, home, main: false })),
+    ])
     .filter((x) => byId.has(x.home.id));
   const alone = [...cards.keys()].filter((k) => {
     const mine = ideas.filter((c) => (c.members as string[]).includes(k));
@@ -123,7 +122,7 @@ export function RoomConcepts({
   });
   const reviewCount = newIdeas.length + newPlaces.length;
 
-  // Topic by topic: each concept with the topic at the top of its tree; the rest, in no topic, last.
+  // Group concepts under the topic at the top of their tree; unplaced concepts last.
   const topOf = (c: Concept): Concept => {
     let x = c;
     const seen = new Set([c.id]);
@@ -150,9 +149,10 @@ export function RoomConcepts({
   const sectionList = [...sections.entries()]
     .map(([key, sec]) => ({ key, ...sec }))
     .sort((a, b) => (a.topic ? 0 : 1) - (b.topic ? 0 : 1) || weightOf(b.concepts) - weightOf(a.concepts) || (a.topic?.title ?? '').localeCompare(b.topic?.title ?? ''));
+
   const find = finding.trim().toLowerCase();
   const matches = (c: Concept) => c.title.toLowerCase().includes(find) || c.names.some((n) => n.toLowerCase().includes(find));
-  /** The cards a topic shows: those found, or its most worked with (and the one chosen), or all of them when opened. */
+
   const visibleIn = (key: string, cs: Concept[]) => {
     if (find) return cs.filter(matches);
     const byWork = [...cs].sort((a, b) => workWeight(b.work) - workWeight(a.work) || a.title.localeCompare(b.title));
@@ -160,27 +160,18 @@ export function RoomConcepts({
     const top = byWork.slice(0, SHOWN_IN_TOPIC);
     return byWork.filter((c) => top.includes(c) || c.id === current?.id);
   };
+
   const laid = sectionList.flatMap((sec) => {
     const visible = visibleIn(sec.key, sec.concepts);
     if (find && visible.length === 0 && !(sec.topic && matches(sec.topic))) return [];
-    const ids = new Set(visible.map((c) => c.id));
-    // What comes first: the links kept or suggested, and a kind or part of a concept after it.
-    const order = pathOrder(
-      visible.map((c) => c.id),
-      [
-        ...links.filter((l) => ids.has(l.from) && ids.has(l.to)).map((l) => ({ from: l.from, to: l.to, kind: l.kind })),
-        ...visible.flatMap((c) => (c.home && c.home.how !== 'in' && ids.has(c.home.id) ? [{ from: c.id, to: c.home.id, kind: 'builds-on' as LinkKind }] : [])),
-      ],
-    );
-    const lanes: string[][] = [[], [], []];
-    for (const st of order.steps) for (const id of [st.key, ...st.beside]) lanes[Math.min(2, st.level)]?.push(id);
-    for (const id of order.loose) lanes[0]?.push(id);
-    const laneCount = lanes[2]?.length ? 3 : lanes[1]?.length ? 2 : 1;
-    return [{ ...sec, visible, ids, lanes: lanes.slice(0, laneCount), hidden: sec.concepts.length - visible.length }];
+    const rows = order === 'order' ? buildStudyOrder(visible, links) : buildTopicTree(visible);
+    return [{ ...sec, visible, rows, hidden: sec.concepts.length - visible.length }];
   });
-  const open = new Set(laid.filter((sec) => !closed.has(sec.key) || find).flatMap((sec) => [...sec.ids]));
-  const sectionOf = new Map(laid.flatMap((sec) => [...sec.ids].map((id) => [id, sec.key] as const)));
-  /** How many things the concept chosen shares with each other one. */
+
+  /** Flat list of currently rendered concept IDs for ArrowUp/ArrowDown navigation. */
+  const flatIds = laid.flatMap((sec) => (closed.has(sec.key) && !find ? [] : sec.rows.map((r) => r.concept.id)));
+
+  /** How many materials the selected concept shares with each other concept. */
   const sharing = new Map<string, number>();
   if (current && current.members.length > 0) {
     for (const c of all) {
@@ -190,57 +181,12 @@ export function RoomConcepts({
     }
   }
 
-  // Where each card is, for the lines between them.
-  useLayoutEffect(() => {
-    if (!board.current) return;
-    const origin = board.current.getBoundingClientRect();
-    const next = new Map<string, Box>();
-    for (const el of board.current.querySelectorAll<HTMLElement>('[data-concept-id]')) {
-      const r = el.getBoundingClientRect();
-      next.set(el.dataset.conceptId as string, { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height });
-    }
-    const same =
-      next.size === boxes.size &&
-      [...next].every(([k, b]) => {
-        const o = boxes.get(k);
-        return o && Math.abs(o.x - b.x) < 1 && Math.abs(o.y - b.y) < 1 && Math.abs(o.w - b.w) < 1 && Math.abs(o.h - b.h) < 1;
-      });
-    if (!same) setBoxes(next);
-  });
-  // The concept chosen (from Review, the drawer or Find) is brought into view.
   useEffect(() => {
-    if (!selected || !board.current) return;
-    board.current.querySelector(`[data-concept-id="${selected}"], [data-topic-id="${selected}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (!selected || !outlineRef.current) return;
+    outlineRef.current.querySelector(`[data-concept-id="${selected}"], [data-topic-id="${selected}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
 
-  // The lines: in a topic, from what comes first to what follows; side by side, dashed. Suggested ones fainter.
-  const lines = links.flatMap((l) => {
-    if (!open.has(l.from) || !open.has(l.to) || sectionOf.get(l.from) !== sectionOf.get(l.to)) return [];
-    const a = boxes.get(l.to);
-    const b = boxes.get(l.from);
-    if (!a || !b) return [];
-    const across = Math.abs(a.x - b.x) > 20;
-    let d: string;
-    let mid: { x: number; y: number };
-    if (across) {
-      const right = b.x > a.x;
-      const p1 = { x: right ? a.x + a.w : a.x, y: a.y + Math.min(a.h / 2, 34) };
-      const p2 = { x: right ? b.x : b.x + b.w, y: b.y + Math.min(b.h / 2, 34) };
-      const bend = Math.max(30, Math.abs(p2.x - p1.x) / 2) * (right ? 1 : -1);
-      d = `M${p1.x},${p1.y} C${p1.x + bend},${p1.y} ${p2.x - bend},${p2.y} ${p2.x},${p2.y}`;
-      mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
-    } else {
-      const down = b.y > a.y;
-      const p1 = { x: a.x + a.w * 0.62, y: down ? a.y + a.h : a.y };
-      const p2 = { x: b.x + b.w * 0.62, y: down ? b.y : b.y + b.h };
-      d = `M${p1.x},${p1.y} L${p2.x},${p2.y}`;
-      mid = { x: p1.x, y: (p1.y + p2.y) / 2 };
-    }
-    return [{ l, d, mid }];
-  });
-
   const run = async (what: () => Promise<unknown>, problem: string) => {
-    // What the last change said goes as the next one starts; what this one says (set inside it) stays.
     setStatus(null);
     try {
       await what();
@@ -249,10 +195,7 @@ export function RoomConcepts({
       setStatus(err instanceof ApiFailure ? err.message : problem);
     }
   };
-  /**
-   * A thing let go on a concept: moved there, with its places, from the concept it was dragged out of; with ⌥, or
-   * from elsewhere, put in it as well (and in the room, if it was not).
-   */
+
   const dropOn = async (e: DragEvent, target: string) => {
     const item = droppedItem(e);
     if (!item) return;
@@ -268,7 +211,7 @@ export function RoomConcepts({
     setStatus(`“${item.title || 'Untitled'}” is under “${name}” now${fromConcept && e.altKey ? ', and still under the other' : ''}.`);
   };
   const accepts = (e: DragEvent) => isItemDrag(e);
-  /** A concept card let go on another concept, or on a topic: put under it, or in it. */
+
   const putUnder = (e: DragEvent, target: string) => {
     const id = e.dataTransfer.getData(CONCEPT_MIME);
     if (!id || id === target) return;
@@ -277,6 +220,7 @@ export function RoomConcepts({
       setStatus(`“${byId.get(id)?.title}” is ${isTopic(byId.get(target) as Concept, all) ? 'in' : 'under'} “${byId.get(target)?.title}” now.`);
     }, 'It could not be put there.');
   };
+
   const thingMenu = (ref: RoomItemRef, title: string, concept: Concept | null) => (e: MouseEvent) => {
     const thing = { kind: ref.kind, id: ref.id, title };
     openMenu(
@@ -291,6 +235,7 @@ export function RoomConcepts({
       title || 'Untitled',
     );
   };
+
   const drag = (ref: RoomItemRef, title: string, from: string) => ({
     draggable: true,
     onDragStart: (e: DragEvent) => {
@@ -299,6 +244,7 @@ export function RoomConcepts({
       e.dataTransfer.effectAllowed = 'all';
     },
   });
+
   const chips = (key: string, except: string) => {
     const others = alsoUnder(key, except);
     if (others.length === 0) return null;
@@ -316,41 +262,48 @@ export function RoomConcepts({
       </span>
     );
   };
+
   const openOf = (c: Concept) =>
     (view.brief?.open ?? [])
       .filter((o) => o.item && o.item.kind !== 'room' && c.members.includes(`${o.item.kind}:${o.item.id}` as never))
       .map((o) => o.question);
 
   const toRead = view.conceptsToRead;
-  const things = cards.size;
   const keepAll = () => void run(() => api.keepAllConcepts(roomId), 'They could not be kept.');
 
-  const counts = (c: Concept) => {
-    const n: Record<RoomKind, number> = { thread: 0, source: 0, note: 0 };
-    for (const k of c.members) n[refOf(k).kind] += 1;
-    return (['thread', 'source', 'note'] as const)
-      .filter((k) => n[k] > 0)
-      .map((k) => (
-        <span key={k} className={`concept-count kind-${k}`}>
-          {GLYPH[k]} {n[k]}
-        </span>
-      ));
+  const onOutlineKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('input, select, textarea')) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (flatIds.length === 0) return;
+    e.preventDefault();
+    const idx = selected ? flatIds.indexOf(selected) : -1;
+    const nextIdx = e.key === 'ArrowDown' ? (idx < 0 ? 0 : Math.min(flatIds.length - 1, idx + 1)) : idx <= 0 ? 0 : idx - 1;
+    const nextId = flatIds[nextIdx];
+    if (nextId) {
+      onSelect(nextId);
+      outlineRef.current?.querySelector<HTMLElement>(`[data-concept-id="${nextId}"]`)?.focus();
+    }
   };
-  /** A concept's card: its name, where it is under another, its words, where it is discussed, what is open. */
-  const node = (c: Concept) => {
+
+  const renderRow = (row: ConceptOutlineRow) => {
+    const c = row.concept;
     const isOn = current?.id === c.id;
     const shares = sharing.get(c.id);
-    const firstOpen = openOf(c)[0];
+    const openQs = openOf(c);
     const parent = c.home && c.home.how !== 'in' ? byId.get(c.home.id) : undefined;
-    const inside = all.filter((o) => o.home?.id === c.id);
+    const rels = order === 'topic' ? conceptRelations(c, links, byId, 2) : [];
+    const showUnder = order === 'topic' && parent && c.home && !row.parentVisible;
+    const hasSubline = Boolean(row.stepReason || showUnder || rels.length > 0);
+
     return (
-      // biome-ignore lint/a11y/useSemanticElements: a card that takes things dropped on it, with buttons in it
+      // biome-ignore lint/a11y/useSemanticElements: a selectable draggable outline row that also accepts drops
       <div
         key={c.id}
         role="button"
         tabIndex={0}
         draggable
-        className={`concept-node${c.status === 'suggested' ? ' is-suggested' : ''}${isOn ? ' is-selected' : ''}${over === c.id ? ' is-target' : ''}${shares ? ' is-sharing' : ''}`}
+        className={`concept-row${c.status === 'suggested' ? ' is-suggested' : ''}${isOn ? ' is-selected' : ''}${over === c.id ? ' is-target' : ''}${shares ? ' is-sharing' : ''}${row.beside ? ' is-beside' : ''}`}
+        style={{ '--depth': row.depth } as CSSProperties}
         onClick={() => onSelect(c.id)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -359,7 +312,7 @@ export function RoomConcepts({
           }
         }}
         onDragStart={(e) => {
-          if (e.target !== e.currentTarget) return;
+          if ((e.target as HTMLElement).closest('button, input, select, textarea, a')) return;
           e.dataTransfer.setData(CONCEPT_MIME, c.id);
           e.dataTransfer.setData('text/plain', c.title);
           e.dataTransfer.effectAllowed = 'move';
@@ -386,72 +339,71 @@ export function RoomConcepts({
           void dropOn(e, c.id);
         }}
         data-concept-id={c.id}
+        data-depth={row.depth}
         data-status={c.status}
         data-testid="concept-node"
       >
-        {shares && (
-          <span className="concept-shares" data-testid="concept-shares">
-            shares {shares}
+        <div className="concept-row-main">
+          {row.stepLabel && (
+            <span className={`concept-step${row.beside ? ' is-beside' : ''}${row.stepLabel === '·' ? ' is-loose' : ''}`} data-testid="concept-step">
+              {row.stepLabel}
+            </span>
+          )}
+          {order === 'topic' && row.depth > 0 && (
+            <span className="concept-branch" aria-hidden>
+              └
+            </span>
+          )}
+          <span className="concept-name">
+            <span className="concept-glyph" aria-hidden>
+              {CONCEPT_GLYPH}
+            </span>{' '}
+            {c.title}
           </span>
-        )}
-        <p className="concept-name">
-          <span className="concept-glyph" aria-hidden>
-            {CONCEPT_GLYPH}
-          </span>{' '}
-          {c.title}
-        </p>
-        {parent && c.home && (
-          <p className={`concept-under${c.home.status === 'suggested' ? ' is-suggested' : ''}`} data-testid="concept-under">
-            {HOW_WORDS[c.home.how]} {parent.title}
-            {c.home.status === 'suggested' && <span className="hint"> · suggested</span>}
-          </p>
-        )}
-        {c.definition && <p className="concept-def">{c.definition}</p>}
-        <p className="concept-counts">
-          {c.members.length ? counts(c) : <span className="hint">Nothing under it yet</span>}
-          <span className="concept-where" data-testid="concept-where">
-            {c.lost ? 'no longer found in your materials' : `in ${plural(c.materials, 'material')} · ${plural(c.places, 'place')}`}
+          {c.status === 'suggested' && <span className="concept-ai-dot" title="Suggested by AI" aria-hidden />}
+          <span className="concept-row-meta">
+            {shares && (
+              <span className="concept-shares-pill" data-testid="concept-shares">
+                shares {shares}
+              </span>
+            )}
+            <span
+              className="concept-meta-count"
+              title={c.lost ? 'No longer found in your materials' : `${plural(c.materials, 'material')} · ${plural(c.places, 'place')}`}
+              data-testid="concept-where"
+            >
+              {c.members.length === 0 ? 'empty' : `${c.materials}m`}
+            </span>
+            {openQs.length > 0 && (
+              <span className="concept-open-badge" title={openQs.join(' / ')}>
+                ?{openQs.length}
+              </span>
+            )}
           </span>
-        </p>
-        {inside.length > 0 && (
-          <p className="concept-inside-line hint" data-testid="concept-inside-line">
-            inside: {inside.slice(0, 3).map((o) => o.title).join(', ')}
-            {inside.length > 3 && `, +${inside.length - 3}`}
-          </p>
-        )}
-        {firstOpen && <p className="concept-open">? {firstOpen}</p>}
-        {c.status === 'suggested' && (
-          <p className="concept-suggest">
-            <span>Suggested by the AI ·</span>
-            <button
-              type="button"
-              className="quiet inline"
-              onClick={(e) => {
-                e.stopPropagation();
-                void run(() => api.keepConcept(c.id), 'It could not be kept.');
-              }}
-              data-testid="concept-keep"
-            >
-              Keep
-            </button>
-            <span>·</span>
-            <button
-              type="button"
-              className="quiet inline"
-              onClick={(e) => {
-                e.stopPropagation();
-                void run(() => api.dropConcept(c.id), 'It could not be dismissed.');
-              }}
-              data-testid="concept-not-this"
-            >
-              Not this
-            </button>
-          </p>
+        </div>
+        {hasSubline && (
+          <div className="concept-row-sub">
+            {row.stepReason && (
+              <span className="concept-step-reason" data-testid="concept-step-reason">
+                {row.stepReason}
+              </span>
+            )}
+            {showUnder && parent && c.home && (
+              <span className={`concept-under${c.home.status === 'suggested' ? ' is-suggested' : ''}`} data-testid="concept-under">
+                {HOW_WORDS[c.home.how]} {parent.title}
+              </span>
+            )}
+            {rels.map((r) => (
+              <span key={r.otherId} className={`concept-rel${r.suggested ? ' is-suggested' : ''}`} data-testid="concept-rel">
+                {r.text}
+              </span>
+            ))}
+          </div>
         )}
       </div>
     );
   };
-  /** A topic's heading: its name (chosen, it shows in the drawer), how many concepts, and Keep / Not this when suggested. */
+
   const topicHead = (sec: (typeof laid)[number]) => {
     const t = sec.topic;
     const isClosed = closed.has(sec.key) && !find;
@@ -463,7 +415,7 @@ export function RoomConcepts({
         return next;
       });
     return (
-      // biome-ignore lint/a11y/noStaticElementInteractions: a heading a concept card can be dropped on, to put it in the topic
+      // biome-ignore lint/a11y/noStaticElementInteractions: a heading a concept row can be dropped on, to put it in the topic
       <div
         className={`concepts-topic-head${t?.status === 'suggested' ? ' is-suggested' : ''}${t && over === t.id ? ' is-target' : ''}${t && current?.id === t.id ? ' is-selected' : ''}`}
         onDragOver={(e) => {
@@ -482,7 +434,14 @@ export function RoomConcepts({
         data-status={t?.status}
         data-testid="concepts-topic"
       >
-        <button type="button" className="quiet inline concepts-topic-toggle" onClick={toggle} aria-expanded={!isClosed} aria-label={isClosed ? 'Show this topic' : 'Fold this topic'} data-testid="concepts-topic-toggle">
+        <button
+          type="button"
+          className="quiet inline concepts-topic-toggle"
+          onClick={toggle}
+          aria-expanded={!isClosed}
+          aria-label={isClosed ? 'Show this topic' : 'Fold this topic'}
+          data-testid="concepts-topic-toggle"
+        >
           {isClosed ? '▸' : '▾'}
         </button>
         {t ? (
@@ -492,106 +451,14 @@ export function RoomConcepts({
         ) : (
           <span className="concepts-topic-name">In no topic</span>
         )}
-        <span className="hint"> · {plural(sec.concepts.length, 'concept')}</span>
-        {t?.scope && <span className="hint concepts-topic-scope"> · {t.scope}</span>}
-        {t?.status === 'suggested' && (
-          <span className="concepts-topic-suggest">
-            <span className="hint">suggested by the AI · </span>
-            <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConcept(t.id), 'It could not be kept.')} data-testid="topic-keep">
-              Keep
-            </button>
-            <span className="hint"> · </span>
-            <button type="button" className="quiet inline" onClick={() => void run(() => api.dropConcept(t.id), 'It could not be dismissed.')} data-testid="topic-not-this">
-              Not this
-            </button>
-          </span>
-        )}
+        {t?.status === 'suggested' && <span className="concept-ai-dot" title="Topic suggested by AI" aria-hidden />}
+        <span className="concepts-topic-count">{sec.concepts.length}</span>
       </div>
     );
   };
-  const reading_ = reading?.phase === 'concepts' && reading.total > 0 ? reading : null;
 
   return (
     <div className="room-concepts" data-testid="room-concepts">
-      <div className="concepts-bar">
-        <Orb size="small" />
-        <p className="concepts-bar-text" data-testid="concepts-bar">
-          {busy && reading_ ? (
-            `Reading your threads and notes: ${Math.min(reading_.done, reading_.total)} of ${plural(reading_.total, 'piece')}`
-          ) : all.length > 0 ? (
-            <>
-              <b>{plural(ideas.length, 'concept')}</b>
-              {topics.length > 0 && ` in ${plural(topics.length, 'topic')}`} · your {plural(things, 'thing')}
-              {reviewCount > 0 && ` · ${reviewCount} to review`}
-            </>
-          ) : busy ? (
-            'Reading the room…'
-          ) : (
-            'No concepts yet'
-          )}
-        </p>
-        {busy && (
-          <button type="button" className="quiet" onClick={onStop} data-testid="concepts-stop">
-            Stop
-          </button>
-        )}
-        {reviewCount > 0 && !busy && (
-          <button type="button" className="ai-button is-strong" onClick={keepAll} data-testid="concepts-keep-all">
-            <Orb size="small" />
-            Keep all
-          </button>
-        )}
-        <button type="button" className="ai-button" onClick={onRead} disabled={busy} data-testid="concepts-read">
-          <Orb size="small" />
-          {busy ? 'Reading…' : all.length === 0 ? 'Find the concepts' : toRead.materials > 0 ? 'Update' : 'Read again'}
-        </button>
-        {naming ? (
-          <form
-            className="concepts-new"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const title = String(new FormData(e.currentTarget).get('title') ?? '').trim();
-              setNaming(false);
-              if (!title) return;
-              const id = ulid();
-              void run(async () => {
-                await api.createConcept(roomId, id, title);
-                onSelect(id);
-              }, 'The concept could not be made.');
-            }}
-          >
-            {/* biome-ignore lint/a11y/noAutofocus: typed into at once, after the click that opened it */}
-            <input name="title" placeholder="Name of the concept" aria-label="Name of the new concept" autoFocus onBlur={() => setNaming(false)} data-testid="concept-new-title" />
-          </form>
-        ) : (
-          <button type="button" className="quiet" onClick={() => setNaming(true)} data-testid="concept-new">
-            + Concept
-          </button>
-        )}
-      </div>
-      {busy && reading_ && (
-        <div className="concepts-progress" aria-hidden>
-          <span style={{ width: `${Math.round((100 * reading_.done) / reading_.total)}%` }} />
-        </div>
-      )}
-      {!busy && reading?.stopped && (
-        <p className="concepts-changed" data-testid="concepts-stopped">
-          Stopped. What was read is kept; Read again carries on from there.
-        </p>
-      )}
-      {all.length > 0 && toRead.materials > 0 && !busy && (
-        <p className="concepts-changed" data-testid="concepts-changed">
-          {toRead.changed > 0
-            ? `${plural(toRead.changed, 'material')} changed since its concepts were read`
-            : `${plural(toRead.materials, 'material')} not read for concepts yet`}
-          {toRead.changed > 0 && toRead.materials > toRead.changed && `, ${toRead.materials - toRead.changed} not read yet`}
-          {' · '}
-          <button type="button" className="quiet inline" onClick={onRead} data-testid="concepts-update">
-            Update
-          </button>
-          <span className="hint"> · about {plural(toRead.pieces + 2, 'call')}, only what changed</span>
-        </p>
-      )}
       {status && (
         <p className="hint room-status" role="status" data-testid="concepts-status">
           {status}
@@ -601,17 +468,44 @@ export function RoomConcepts({
         <div className="concepts-empty" data-testid="concepts-empty">
           <p className="empty-title">What is this room about?</p>
           <p className="hint">
-            Read with AI, and it reads every piece of your threads and notes for the ideas they discuss, with the words
-            where they do, joins them across your notebook, and puts them in order: a few topics, the concepts in them.
-            Sources are not read: each concept shows where its words appear in them. You keep, rename, merge or split
-            them. When a thread or note changes, only what changed is read again
-            {toRead.pieces > 0 && ` (this room: about ${plural(toRead.pieces + 3, 'call')} the first time)`}.
+            Read your threads and notes to organize the key concepts into topics and a study order, with links to exact
+            quotes and source word matches
+            {toRead.pieces > 0 && ` (about ${plural(toRead.pieces + 3, 'call')} the first time)`}.
           </p>
+          <div className="concepts-empty-actions">
+            <button type="button" className="ai-button is-strong" onClick={onRead} disabled={busy} data-testid="concepts-read">
+              <Orb size="small" />
+              {busy ? 'Reading…' : 'Find the concepts'}
+            </button>
+            {naming ? (
+              <form
+                className="concepts-new"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const title = String(new FormData(e.currentTarget).get('title') ?? '').trim();
+                  setNaming(false);
+                  if (!title) return;
+                  const id = ulid();
+                  void run(async () => {
+                    await api.createConcept(roomId, id, title);
+                    onSelect(id);
+                  }, 'The concept could not be made.');
+                }}
+              >
+                {/* biome-ignore lint/a11y/noAutofocus: typed into at once, after clicking + Concept */}
+                <input name="title" placeholder="Name of the concept" aria-label="Name of the new concept" autoFocus onBlur={() => setNaming(false)} data-testid="concept-new-title" />
+              </form>
+            ) : (
+              <button type="button" className="quiet" onClick={() => setNaming(true)} data-testid="concept-new">
+                + Concept
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="concepts-body has-drawer">
-          <div className="concepts-main">
-            <div className="concepts-find">
+          <div className="concepts-master">
+            <div className="concepts-toolbar">
               <input
                 value={finding}
                 onChange={(e) => setFinding(e.target.value)}
@@ -622,58 +516,80 @@ export function RoomConcepts({
                 aria-label="Find a concept"
                 data-testid="concepts-find"
               />
-              {find && (
-                <span className="hint" data-testid="concepts-found">
-                  {plural(laid.reduce((n, sec) => n + sec.visible.length, 0), 'concept')} found ·{' '}
-                  <button type="button" className="quiet inline" onClick={() => setFinding('')}>
-                    Show all
-                  </button>
-                </span>
+              {/* biome-ignore lint/a11y/useSemanticElements: compact view mode toggle for the concept outline */}
+              <div className="concepts-order-switch" role="group" aria-label="Concept list order" data-testid="concepts-order">
+                <button
+                  type="button"
+                  className={order === 'topic' ? 'is-on' : ''}
+                  aria-pressed={order === 'topic'}
+                  onClick={() => chooseOrder('topic')}
+                  data-testid="concepts-order-topic"
+                >
+                  By topic
+                </button>
+                <button
+                  type="button"
+                  className={order === 'order' ? 'is-on' : ''}
+                  aria-pressed={order === 'order'}
+                  onClick={() => chooseOrder('order')}
+                  data-testid="concepts-order-order"
+                >
+                  Study order
+                </button>
+              </div>
+              {naming ? (
+                <form
+                  className="concepts-new"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const title = String(new FormData(e.currentTarget).get('title') ?? '').trim();
+                    setNaming(false);
+                    if (!title) return;
+                    const id = ulid();
+                    void run(async () => {
+                      await api.createConcept(roomId, id, title);
+                      onSelect(id);
+                    }, 'The concept could not be made.');
+                  }}
+                >
+                  {/* biome-ignore lint/a11y/noAutofocus: typed into at once, after clicking + Concept */}
+                  <input name="title" placeholder="New concept" aria-label="Name of the new concept" autoFocus onBlur={() => setNaming(false)} data-testid="concept-new-title" />
+                </form>
+              ) : (
+                <button type="button" className="quiet" onClick={() => setNaming(true)} data-testid="concept-new">
+                  + Concept
+                </button>
               )}
             </div>
-            <div className="concepts-map" ref={board}>
-              <svg className="concepts-lines" aria-hidden>
-                <defs>
-                  <marker id="concept-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-                    <path d="M0,0 L10,5 L0,10 z" />
-                  </marker>
-                </defs>
-                {lines.map(({ l, d }) => (
-                  <path
-                    key={l.id}
-                    d={d}
-                    className={`concept-line kind-${l.kind}${l.status === 'suggested' ? ' is-suggested' : ''}`}
-                    markerEnd={l.kind === 'contrasts-with' ? undefined : 'url(#concept-arrow)'}
-                  />
-                ))}
-              </svg>
-              {lines.map(({ l, mid }) => (
-                <span
-                  key={l.id}
-                  className={`concept-line-label kind-${l.kind}${l.status === 'suggested' ? ' is-suggested' : ''}`}
-                  style={{ left: mid.x, top: mid.y }}
-                  title={l.why ?? undefined}
-                  data-testid="concept-line-label"
-                >
-                  {l.kind === 'contrasts-with' ? 'contrasts' : LINK_WORDS[l.kind]}
-                </span>
-              ))}
+            {find && (
+              <p className="hint concepts-found" data-testid="concepts-found">
+                {plural(laid.reduce((n, sec) => n + sec.visible.length, 0), 'concept')} found ·{' '}
+                <button type="button" className="quiet inline" onClick={() => setFinding('')}>
+                  Show all
+                </button>
+              </p>
+            )}
+            {toRead.materials > 0 && !busy && (
+              <p className="concepts-changed" data-testid="concepts-changed">
+                {toRead.changed > 0
+                  ? `${plural(toRead.changed, 'material')} changed since concepts were read`
+                  : `${plural(toRead.materials, 'material')} not read for concepts yet`}
+                {' · '}
+                <button type="button" className="quiet inline" onClick={onRead} data-testid="concepts-update">
+                  Update
+                </button>
+              </p>
+            )}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: ArrowUp/ArrowDown moves selection across focusable concept rows */}
+            <div className="concepts-outline" ref={outlineRef} onKeyDown={onOutlineKeyDown} data-testid="concepts-outline">
               {laid.map((sec) => {
                 const isClosed = closed.has(sec.key) && !find;
                 return (
                   <section key={sec.key || 'none'} className={`concepts-topic${sec.topic ? '' : ' is-loose'}`} data-testid="concepts-section">
                     {(sec.topic || laid.length > 1) && topicHead(sec)}
-                    {!isClosed && sec.visible.length > 0 && (
-                      <div className="concepts-lanes" style={{ gridTemplateColumns: `repeat(${sec.lanes.length}, minmax(0, 1fr))` }}>
-                        {sec.lanes.map((lane, i) => (
-                          <div key={LANES[i]} className="concepts-lane" data-testid="concepts-lane">
-                            {sec.lanes.length > 1 && <p className="concepts-lanehead">{LANES[i]}</p>}
-                            {lane.map((id) => {
-                              const c = byId.get(id);
-                              return c ? node(c) : null;
-                            })}
-                          </div>
-                        ))}
+                    {!isClosed && sec.rows.length > 0 && (
+                      <div className="concepts-rows" data-testid="concepts-rows">
+                        {sec.rows.map((r) => renderRow(r))}
                       </div>
                     )}
                     {!isClosed && sec.hidden > 0 && !find && (
@@ -706,7 +622,7 @@ export function RoomConcepts({
               })}
               {find && laid.length === 0 && <p className="hint">No concept here is called that.</p>}
             </div>
-            {/* biome-ignore lint/a11y/noStaticElementInteractions: a place to drop a thing to take it out of its concept */}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: a drop target to take a material out of its concept */}
             <div
               className={`concepts-tray${over === 'tray' ? ' is-target' : ''}`}
               onDragOver={(e) => {
@@ -726,123 +642,161 @@ export function RoomConcepts({
               }}
               data-testid="concepts-tray"
             >
-              <p className="concepts-lanehead">Not under a concept yet · {tray.length}</p>
-              {tray.length === 0 ? (
-                <p className="hint">Everything here is under a concept.</p>
-              ) : (
-                <ul className="concepts-things">
-                  {tray.map((k) => {
-                    const card = cards.get(k) as RoomCard;
-                    const ref = { kind: card.kind, id: card.id };
-                    return (
-                      <li
-                        key={k}
-                        className={`concepts-thing kind-${card.kind}`}
-                        {...drag(ref, card.title, roomId)}
-                        onContextMenu={thingMenu(ref, card.title, null)}
-                        data-key={k}
-                        data-testid="tray-item"
-                      >
-                        <button type="button" className="concepts-thing-open" onClick={() => onOpen(card.kind, card.id)}>
-                          <span className="concepts-thing-glyph" aria-hidden>
-                            {GLYPH[card.kind]}
-                          </span>{' '}
-                          {card.title || 'Untitled'}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+              <button
+                type="button"
+                className="quiet inline concepts-tray-toggle"
+                onClick={() => setTrayOpen((o) => !o)}
+                aria-expanded={trayOpen}
+              >
+                {trayOpen ? '▾' : '▸'} Not under a concept · {tray.length}
+              </button>
+              {trayOpen &&
+                (tray.length === 0 ? (
+                  <p className="hint">Everything in this room is under a concept.</p>
+                ) : (
+                  <ul className="concepts-things">
+                    {tray.map((k) => {
+                      const card = cards.get(k) as RoomCard;
+                      const ref = { kind: card.kind, id: card.id };
+                      return (
+                        <li
+                          key={k}
+                          className={`concepts-thing kind-${card.kind}`}
+                          {...drag(ref, card.title, roomId)}
+                          onContextMenu={thingMenu(ref, card.title, null)}
+                          data-key={k}
+                          data-testid="tray-item"
+                        >
+                          <button type="button" className="concepts-thing-open" onClick={() => onOpen(card.kind, card.id)}>
+                            <span className="concepts-thing-glyph" aria-hidden>
+                              {GLYPH[card.kind]}
+                            </span>{' '}
+                            {card.title || 'Untitled'}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ))}
             </div>
           </div>
-          {!current && (
-            <aside className="concepts-side" aria-label="To review" data-testid="concepts-review">
-              {reviewCount + alone.length > 0 ? (
-                <>
-                  <p className="concepts-kicker">Review · {plural(reviewCount, 'new idea')}</p>
-                  <p className="hint">The most worked with first; their cards are dashed. Choose one to see it.</p>
-                  <ul className="concepts-review-list">
-                    {newIdeas.map((c) => (
-                      <li key={c.id} data-testid="review-idea">
-                        <button type="button" className="quiet inline review-name" onClick={() => onSelect(c.id)}>
-                          {CONCEPT_GLYPH} {c.title}
+
+          <div className="concepts-inspector">
+            {current ? (
+              <ConceptDrawer
+                key={current.id}
+                concept={current}
+                all={all}
+                others={all.filter((c) => c.id !== current.id)}
+                links={links.filter((l) => l.from === current.id || l.to === current.id)}
+                open={openOf(current)}
+                run={run}
+                say={setStatus}
+                roomId={roomId}
+                onOpen={onOpen}
+                onOpenTarget={onOpenTarget}
+                onAskAbout={onAskAbout}
+                onSelect={onSelect}
+                titleOf={(id) => byId.get(id)?.title ?? ''}
+                chips={chips}
+                drag={drag}
+                thingMenu={thingMenu}
+                reviewCount={reviewCount}
+              />
+            ) : (
+              <aside className="concepts-side" aria-label="Concepts overview and review" data-testid="concepts-review">
+                {reviewCount + alone.length > 0 ? (
+                  <>
+                    <div className="concepts-side-head">
+                      <p className="concepts-kicker">Review · {plural(reviewCount, 'new idea')}</p>
+                      {reviewCount > 0 && (
+                        <button type="button" className="ai-button is-strong" onClick={keepAll} data-testid="concepts-keep-all">
+                          <Orb size="small" />
+                          Keep all
                         </button>
-                        <span className="hint review-where">
-                          {isTopic(c, all) ? 'a topic' : c.home ? `${HOW_WORDS[c.home.how]} ${byId.get(c.home.id)?.title ?? ''}` : 'in no topic'}
-                          {!isTopic(c, all) && ` · ${workLine(c)}`}
-                        </span>
-                        <span className="review-actions">
-                          <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConcept(c.id), 'It could not be kept.')} data-testid="review-keep">
-                            Keep
+                      )}
+                    </div>
+                    <p className="hint">Most worked with first. Pick any concept to inspect its quotes and sources before keeping.</p>
+                    <ul className="concepts-review-list">
+                      {newIdeas.map((c) => (
+                        <li key={c.id} data-testid="review-idea">
+                          <button type="button" className="quiet inline review-name" onClick={() => onSelect(c.id)}>
+                            {CONCEPT_GLYPH} {c.title}
                           </button>
-                          {' · '}
-                          <button type="button" className="quiet inline" onClick={() => void run(() => api.dropConcept(c.id), 'It could not be dismissed.')} data-testid="review-not-this">
-                            Not this
+                          <span className="hint review-where">
+                            {isTopic(c, all) ? 'a topic' : c.home ? `${HOW_WORDS[c.home.how]} ${byId.get(c.home.id)?.title ?? ''}` : 'in no topic'}
+                            {!isTopic(c, all) && ` · ${workLine(c)}`}
+                          </span>
+                          <span className="review-actions">
+                            <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConcept(c.id), 'It could not be kept.')} data-testid="review-keep">
+                              Keep
+                            </button>
+                            {' · '}
+                            <button type="button" className="quiet inline" onClick={() => void run(() => api.dropConcept(c.id), 'It could not be dismissed.')} data-testid="review-not-this">
+                              Not this
+                            </button>
+                          </span>
+                        </li>
+                      ))}
+                      {newPlaces.map(({ c, home, main }) => (
+                        <li key={`${c.id}>${home.id}`} data-testid="review-place">
+                          <button type="button" className="quiet inline review-name" onClick={() => onSelect(c.id)}>
+                            ↳ {c.title}
                           </button>
-                        </span>
-                      </li>
-                    ))}
-                    {newPlaces.map(({ c, home, main }) => (
-                      <li key={`${c.id}>${home.id}`} data-testid="review-place">
-                        <button type="button" className="quiet inline review-name" onClick={() => onSelect(c.id)}>
-                          ↳ {c.title}
-                        </button>
-                        <span className="hint review-where">
-                          {HOW_WORDS[home.how]} {byId.get(home.id)?.title}
-                          {main ? '' : ' (also)'}
-                        </span>
-                        <span className="review-actions">
-                          <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConceptHome(c.id, home.id), 'It could not be kept.')} data-testid="review-place-keep">
-                            Keep
-                          </button>
-                          {' · '}
-                          <button type="button" className="quiet inline" onClick={() => void run(() => api.dismissConceptHome(c.id, home.id), 'It could not be dismissed.')} data-testid="review-place-not">
-                            Not this
-                          </button>
-                        </span>
-                      </li>
-                    ))}
-                    {alone.map((k) => (
-                      <li key={k} className="review-alone" data-testid="review-alone">
-                        “{cards.get(k)?.title || 'Untitled'}” shares no concept with the rest of this room.
-                      </li>
-                    ))}
-                  </ul>
-                  {reviewCount > 0 && (
-                    <button type="button" className="ai-button is-strong" onClick={keepAll}>
-                      <Orb size="small" />
-                      Keep all
-                    </button>
-                  )}
-                </>
-              ) : (
-                <p className="hint">Choose a concept to see what it is, where your materials discuss it, and what is inside it. Drag a card onto another to put it under it, or onto a topic to put it there.</p>
-              )}
-            </aside>
-          )}
-          {current && (
-            <ConceptDrawer
-              key={current.id}
-              concept={current}
-              all={all}
-              others={all.filter((c) => c.id !== current.id)}
-              links={links.filter((l) => l.from === current.id || l.to === current.id)}
-              open={openOf(current)}
-              run={run}
-              say={setStatus}
-              roomId={roomId}
-              onOpen={onOpen}
-              onOpenTarget={onOpenTarget}
-              onAskAbout={onAskAbout}
-              onSelect={onSelect}
-              titleOf={(id) => byId.get(id)?.title ?? ''}
-              chips={chips}
-              drag={drag}
-              thingMenu={thingMenu}
-              reviewCount={reviewCount}
-            />
-          )}
+                          <span className="hint review-where">
+                            {HOW_WORDS[home.how]} {byId.get(home.id)?.title}
+                            {main ? '' : ' (also)'}
+                          </span>
+                          <span className="review-actions">
+                            <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConceptHome(c.id, home.id), 'It could not be kept.')} data-testid="review-place-keep">
+                              Keep
+                            </button>
+                            {' · '}
+                            <button type="button" className="quiet inline" onClick={() => void run(() => api.dismissConceptHome(c.id, home.id), 'It could not be dismissed.')} data-testid="review-place-not">
+                              Not this
+                            </button>
+                          </span>
+                        </li>
+                      ))}
+                      {alone.map((k) => (
+                        <li key={k} className="review-alone" data-testid="review-alone">
+                          “{cards.get(k)?.title || 'Untitled'}” shares no concept with the rest of this room.
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="concepts-overview">
+                    <p className="concepts-kicker">Room overview</p>
+                    {view.brief && <p className="concepts-overview-brief">{view.brief.text}</p>}
+                    {view.brief && view.brief.open.length > 0 && (
+                      <div className="concepts-overview-open">
+                        <p className="concepts-label">Still open</p>
+                        <ul>
+                          {view.brief.open.map((o, i) => (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: fixed list
+                            <li key={i}>
+                              {o.item ? (
+                                <button type="button" className="room-open-q" onClick={() => o.item && onOpenRoomItem(o.item)}>
+                                  ? {o.question} <span aria-hidden>↗</span>
+                                </button>
+                              ) : (
+                                <span>? {o.question}</span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <p className="hint">
+                      Choose a concept on the left to see its definition, quotes and source matches. Drag a concept onto
+                      another to nest it, or onto a topic heading to move it.
+                    </p>
+                  </div>
+                )}
+              </aside>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -908,19 +862,18 @@ function ConceptDrawer({
   const suggested = c.status === 'suggested';
   const topic = isTopic(c, all);
   const byId = new Map(all.map((x) => [x.id, x]));
-  // What is inside it: concepts it holds, its main place or another.
   const inside = all.filter((x) => x.home?.id === c.id || x.alsoUnder.some((h) => h.id === c.id));
-  // Where it could go: not itself, nor anything inside it.
   const insideAll = new Set<string>();
   const down = (id: string) => {
-    for (const x of all) if (x.home?.id === id && !insideAll.has(x.id)) {
-      insideAll.add(x.id);
-      down(x.id);
-    }
+    for (const x of all)
+      if (x.home?.id === id && !insideAll.has(x.id)) {
+        insideAll.add(x.id);
+        down(x.id);
+      }
   };
   down(c.id);
   const places = others.filter((o) => !insideAll.has(o.id) && o.id !== c.home?.id);
-  // Where its words appear in the sources: plain text search, asked for when it is opened.
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: asked again when its names change
   useEffect(() => {
     let live = true;
@@ -933,14 +886,30 @@ function ConceptDrawer({
       live = false;
     };
   }, [c.id, c.title, c.names.join('|'), topic]);
+
   return (
     <aside className="concepts-drawer" aria-label={`The concept “${c.title}”`} data-testid="concept-drawer">
-      <button type="button" className="quiet inline concepts-back" onClick={() => onSelect(null)} data-testid="concept-drawer-close">
-        ← {reviewCount > 0 ? `Review · ${plural(reviewCount, 'new idea')}` : 'Close'}
-      </button>
-      <p className="concepts-kicker">
-        {CONCEPT_GLYPH} {topic ? 'Topic' : 'Concept'} · {suggested ? 'suggested by the AI' : c.by === 'ai' ? 'kept' : 'yours'}
-      </p>
+      <div className="concept-drawer-top">
+        <button type="button" className="quiet inline concepts-back" onClick={() => onSelect(null)} data-testid="concept-drawer-close">
+          ← {reviewCount > 0 ? `Review · ${plural(reviewCount, 'new idea')}` : 'Overview'}
+        </button>
+        <span className="concepts-kicker">
+          {CONCEPT_GLYPH} {topic ? 'Topic' : 'Concept'} · {suggested ? 'suggested by AI' : c.by === 'ai' ? 'kept' : 'yours'}
+        </span>
+      </div>
+      {suggested && (
+        <div className="concept-suggest-banner" data-testid="concept-suggest-banner">
+          <span>Suggested by AI</span>
+          <div className="concept-suggest-banner-actions">
+            <button type="button" className="primary" onClick={() => void run(() => api.keepConcept(c.id), 'It could not be kept.')} data-testid="drawer-keep">
+              Keep
+            </button>
+            <button type="button" className="quiet" onClick={() => void run(() => api.dropConcept(c.id), 'It could not be dismissed.')} data-testid="concept-remove">
+              Not this
+            </button>
+          </div>
+        </div>
+      )}
       <EditableTitle
         title={c.title}
         label="Rename this concept"
@@ -953,57 +922,59 @@ function ConceptDrawer({
           Also called {c.names.map((n) => `“${n}”`).join(', ')}
         </p>
       )}
-      <p className={`concept-home${c.home?.status === 'suggested' ? ' is-suggested' : ''}`} data-testid="concept-home">
-        {c.home ? (
-          <>
-            {c.home.how === 'in' ? 'In' : HOW_WORDS[c.home.how].replace(/^a/, 'A')}{' '}
-            <button type="button" className="quiet inline" onClick={() => c.home && onSelect(c.home.id)}>
-              {CONCEPT_GLYPH} {byId.get(c.home.id)?.title ?? ''}
-            </button>
-            {c.home.status === 'suggested' && (
-              <>
-                <span className="hint"> · suggested · </span>
-                <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConceptHome(c.id), 'It could not be kept.')} data-testid="concept-home-keep">
-                  Keep
-                </button>
-                <span className="hint"> · </span>
-                <button type="button" className="quiet inline" onClick={() => void run(() => api.dismissConceptHome(c.id), 'It could not be dismissed.')} data-testid="concept-home-not">
-                  Not this
-                </button>
-              </>
-            )}
-          </>
-        ) : (
-          <span className="hint">In no topic, under no concept</span>
-        )}
-        {c.alsoUnder.length > 0 && (
-          <span className="hint">
-            {' '}
-            · also under {c.alsoUnder.map((h) => `${byId.get(h.id)?.title ?? ''}${h.status === 'suggested' ? ' (suggested)' : ''}`).join(', ')}
-          </span>
-        )}
-      </p>
-      <p className="concept-put">
-        <select
-          value=""
-          onChange={(e) => {
-            const to = e.target.value;
-            if (!to) return;
-            void run(() => api.putConceptUnder(c.id, to === '-' ? null : to), 'It could not be put there.');
-          }}
-          aria-label="Put it under another concept or in a topic"
-          data-testid="concept-put-under"
-        >
-          <option value="">Put under…</option>
-          {c.home && <option value="-">Nothing: in no topic</option>}
-          {places.map((o) => (
-            <option key={o.id} value={o.id}>
-              {isTopic(o, all) ? 'in ' : ''}
-              {o.title}
-            </option>
-          ))}
-        </select>
-      </p>
+      <div className="concept-placement-row">
+        <p className={`concept-home${c.home?.status === 'suggested' ? ' is-suggested' : ''}`} data-testid="concept-home">
+          {c.home ? (
+            <>
+              {c.home.how === 'in' ? 'In' : HOW_WORDS[c.home.how].replace(/^a/, 'A')}{' '}
+              <button type="button" className="quiet inline" onClick={() => c.home && onSelect(c.home.id)}>
+                {CONCEPT_GLYPH} {byId.get(c.home.id)?.title ?? ''}
+              </button>
+              {c.home.status === 'suggested' && (
+                <>
+                  <span className="hint"> · suggested · </span>
+                  <button type="button" className="quiet inline" onClick={() => void run(() => api.keepConceptHome(c.id), 'It could not be kept.')} data-testid="concept-home-keep">
+                    Keep
+                  </button>
+                  <span className="hint"> · </span>
+                  <button type="button" className="quiet inline" onClick={() => void run(() => api.dismissConceptHome(c.id), 'It could not be dismissed.')} data-testid="concept-home-not">
+                    Not this
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <span className="hint">In no topic, under no concept</span>
+          )}
+          {c.alsoUnder.length > 0 && (
+            <span className="hint">
+              {' '}
+              · also under {c.alsoUnder.map((h) => `${byId.get(h.id)?.title ?? ''}${h.status === 'suggested' ? ' (suggested)' : ''}`).join(', ')}
+            </span>
+          )}
+        </p>
+        <p className="concept-put">
+          <select
+            value=""
+            onChange={(e) => {
+              const to = e.target.value;
+              if (!to) return;
+              void run(() => api.putConceptUnder(c.id, to === '-' ? null : to), 'It could not be put there.');
+            }}
+            aria-label="Put it under another concept or in a topic"
+            data-testid="concept-put-under"
+          >
+            <option value="">Put under…</option>
+            {c.home && <option value="-">Nothing: in no topic</option>}
+            {places.map((o) => (
+              <option key={o.id} value={o.id}>
+                {isTopic(o, all) ? 'in ' : ''}
+                {o.title}
+              </option>
+            ))}
+          </select>
+        </p>
+      </div>
       {(c.scope || scoping) &&
         (scoping ? (
           <form
@@ -1015,7 +986,7 @@ function ConceptDrawer({
               void run(() => api.setConceptScope(c.id, scope), 'It could not be changed.');
             }}
           >
-            {/* biome-ignore lint/a11y/noAutofocus: typed into at once, after the click that opened it */}
+            {/* biome-ignore lint/a11y/noAutofocus: typed into at once, after clicking Edit */}
             <input name="scope" defaultValue={c.scope ?? ''} aria-label="What it covers" autoFocus data-testid="concept-scope-input" />
             <button type="submit">Save</button>
           </form>
@@ -1073,6 +1044,22 @@ function ConceptDrawer({
         </blockquote>
       )}
       {c.definition && <p className="concept-def">{c.definition}</p>}
+      {open.length > 0 && (
+        <div className="concept-open-box">
+          <p className="concepts-label">Still open</p>
+          <ul className="concept-open-list">
+            {open.map((q, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
+              <li key={i}>
+                <span>? {q}</span>{' '}
+                <button type="button" className="quiet inline" onClick={() => onAskAbout(q)}>
+                  Ask ↗
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p className="concepts-label" data-testid="concept-sources-label">
         {c.lost ? 'No longer found in your materials' : `In ${plural(c.materials, 'material')} · ${plural(c.places, 'place')}`}
       </p>
@@ -1145,7 +1132,7 @@ function ConceptDrawer({
           })}
         </ul>
       ) : (
-        <p className="hint">{topic ? 'A topic holds concepts: open one of them for its things.' : 'Drag things here from the tray, or from another concept, or find materials for it.'}</p>
+        <p className="hint">{topic ? 'A topic holds concepts: pick one on the left for its materials.' : 'Drag materials here from the unassigned list, or use Find materials.'}</p>
       )}
       {words && words.sources.length > 0 && (
         <div className="concept-words" data-testid="concept-words">
@@ -1174,14 +1161,6 @@ function ConceptDrawer({
           </ul>
         </div>
       )}
-      {open.length > 0 && (
-        <ul className="concept-open-list">
-          {open.map((q, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
-            <li key={i}>? {q}</li>
-          ))}
-        </ul>
-      )}
       {links.length > 0 && (
         <>
           <p className="concepts-label">Links</p>
@@ -1208,13 +1187,11 @@ function ConceptDrawer({
           </ul>
         </>
       )}
-      <p className="hint concepts-hint">Drag a thing onto another concept to move it, with its places; with ⌥ to keep it in both. Select words in a thread, source or note to put them under a concept.</p>
       <div className="concept-actions">
-        {suggested && (
-          <button type="button" className="primary" onClick={() => void run(() => api.keepConcept(c.id), 'It could not be kept.')} data-testid="drawer-keep">
-            Keep
-          </button>
-        )}
+        <button type="button" className="ai-button concept-ask" onClick={() => onAskAbout(`About “${c.title}”: `)} data-testid="concept-ask">
+          <Orb size="small" />
+          Ask about this concept
+        </button>
         <button
           type="button"
           className="ai-button"
@@ -1226,7 +1203,7 @@ function ConceptDrawer({
               say(
                 found.inside + found.materials === 0
                   ? `Nothing more found for “${c.title}”.`
-                  : `Found for “${c.title}”: ${[found.inside ? plural(found.inside, 'concept') : '', found.materials ? plural(found.materials, 'material') : ''].filter((x) => x).join(' and ')}, dashed until you keep them.`,
+                  : `Found for “${c.title}”: ${[found.inside ? plural(found.inside, 'concept') : '', found.materials ? plural(found.materials, 'material') : ''].filter((x) => x).join(' and ')}, waiting for you to keep.`,
               );
             }, 'Nothing could be found: try again.').finally(() => setFinding(false));
           }}
@@ -1260,14 +1237,11 @@ function ConceptDrawer({
         >
           Make it a room
         </button>
-        <button
-          type="button"
-          className="quiet"
-          onClick={() => (suggested ? void run(() => api.dropConcept(c.id), 'It could not be dismissed.') : setDoing('remove'))}
-          data-testid="concept-remove"
-        >
-          {suggested ? 'Not this' : 'Remove'}
-        </button>
+        {!suggested && (
+          <button type="button" className="quiet" onClick={() => setDoing('remove')} data-testid="concept-remove">
+            Remove
+          </button>
+        )}
       </div>
       {doing === 'remove' && (
         <div className="askbox confirm-row" role="alert" data-testid="concept-remove-confirm">
@@ -1378,10 +1352,6 @@ function ConceptDrawer({
           </button>
         </form>
       )}
-      <button type="button" className="ai-button concept-ask" onClick={() => onAskAbout(`About “${c.title}”: `)} data-testid="concept-ask">
-        <Orb size="small" />
-        Ask about this concept
-      </button>
     </aside>
   );
 }

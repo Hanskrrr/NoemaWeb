@@ -110,7 +110,7 @@ test('right-click puts a note in a room, or in a new one; in the room, it is tak
   await expect(page.getByTestId('room-link').filter({ hasText: 'Exam prep' })).toContainText('1');
 });
 
-test('in a room, you choose what is in it; a card held a moment lifts its cluster to move it, kept after a reload', async ({ page, request }) => {
+test('in a room, you choose what is in it; dragging a card lifts its cluster to move it, kept after a reload', async ({ page, request }) => {
   await freshThread(request);
   const a = await addSource(request, 'Attention paper');
   const b = await addNote(request, 'Softmax note');
@@ -130,7 +130,8 @@ test('in a room, you choose what is in it; a card held a moment lifts its cluste
   const box = before as { x: number; y: number; width: number; height: number };
   await page.mouse.move(box.x + 30, box.y + 12);
   await page.mouse.down();
-  // Held still a moment, it lifts; then it moves with the pointer.
+  // Moved at once, it lifts and moves with the pointer.
+  await page.mouse.move(box.x + 50, box.y + 24, { steps: 2 });
   await expect(first).toHaveClass(/is-lifted/);
   await page.mouse.move(box.x + 130, box.y + 152, { steps: 6 });
   await page.mouse.up();
@@ -322,7 +323,7 @@ test('with the Assistant open on a room, nothing of the room is drawn over it: f
   expect(b && d && b.x + b.width <= d.x + 1).toBe(true);
 });
 
-test('drag from one card to another to link them: the line glows while the AI chooses what it means, then takes its colour', async ({
+test('hold a card to link it to another: the line glows while the AI chooses what it means, then takes its colour', async ({
   page,
   request,
 }) => {
@@ -342,9 +343,10 @@ test('drag from one card to another to link them: the line glows while the AI ch
   const to = page.locator(`[data-testid=room-card][data-id="${a}"]`);
   const fb = (await from.boundingBox()) as { x: number; y: number; width: number; height: number };
   const tb = (await to.boundingBox()) as typeof fb;
-  // Pressed and moved at once: a line follows the pointer; the card under it is the target.
+  // Held still a moment: link mode starts; dragged, a line follows the pointer and targets the card under it.
   await page.mouse.move(fb.x + 40, fb.y + 20);
   await page.mouse.down();
+  await expect(from).toHaveClass(/is-linking/);
   await page.mouse.move(fb.x + 80, fb.y + 40, { steps: 3 });
   await page.mouse.move(tb.x + 60, tb.y + 30, { steps: 8 });
   await expect(to).toHaveClass(/is-target/);
@@ -354,12 +356,13 @@ test('drag from one card to another to link them: the line glows while the AI ch
   await expect(editor.getByTestId('link-by')).toHaveText('Drawn by you; the AI chose what it means: Fake: the AI chose builds on.');
   await expect(editor).toContainText('“Checkpointing” builds on “Activation memory”');
   await expect(page.getByTestId('item-line')).toHaveAttribute('data-kind', 'builds-on');
-  // Dragging did not open either card.
+  // Linking did not open either card.
   await expect(page.getByTestId('room')).toBeVisible();
-  // Drawn again between the same two: that link is shown, not a second one.
+  // Held and linked again between the same two: that link is shown, not a second one.
   await page.keyboard.press('Escape');
   await page.mouse.move(fb.x + 40, fb.y + 20);
   await page.mouse.down();
+  await expect(from).toHaveClass(/is-linking/);
   await page.mouse.move(tb.x + 60, tb.y + 30, { steps: 8 });
   await page.mouse.up();
   await expect(page.getByTestId('room-status')).toContainText('Those two are linked already');

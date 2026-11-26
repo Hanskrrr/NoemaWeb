@@ -68,8 +68,8 @@ const ROW_GAP = 48;
 const SETTLE_GAP = 24;
 const EDGE = 24;
 const STEP = 24;
-/** Held this long without moving, a card lifts, to be moved (ADR 0029); moved at once, it draws a link. */
-const HOLD_MS = 700;
+/** Held this long without moving, a card enters link-drawing mode; moved at once, it lifts and drags its cluster. */
+const HOLD_MS = 450;
 
 type Spot = { x: number; y: number };
 type Box = { x: number; y: number; w: number; h: number };
@@ -160,8 +160,8 @@ export function RoomView({
   const canvas = useRef<HTMLDivElement>(null);
   const mapScroll = useRef<HTMLDivElement>(null);
   /**
-   * A press on a card (ADR 0029): moved at once, it draws a link to the card it is let go on; held still for a
-   * moment, the card's cluster lifts and moves; let go without moving, it was a click.
+   * A press on a card: moved at once, the card's cluster lifts and moves (dropping on a door puts it in that room);
+   * held still for a moment, it enters link-drawing mode to connect to another card; let go without moving, it was a click.
    */
   const gesture = useRef<{
     cardKey: string;
@@ -175,13 +175,14 @@ export function RoomView({
     el: HTMLElement;
     pointerId: number;
     over: string | null;
-    /** A door (ADR 0032) moves as soon as it is dragged; a card drawn onto a door goes in that room. */
+    /** A door (ADR 0032) always moves when dragged; a card dropped onto a door goes in that room. */
     door: boolean;
     overDoor: string | null;
   } | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
   const [lifted, setLifted] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState<{ from: string; x: number; y: number; over: string | null; overDoor: string | null } | null>(null);
+  const [liftedOverDoor, setLiftedOverDoor] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState<{ from: string; x: number; y: number; moved: boolean; over: string | null; overDoor: string | null } | null>(null);
   // Rooms in rooms (ADR 0032): putting a room in this one; a card just put in a room inside.
   const [puttingRoom, setPuttingRoom] = useState(false);
   const [putInto, setPutInto] = useState<{ ref: { kind: RoomKind; id: string }; title: string; door: string } | null>(null);
@@ -388,8 +389,9 @@ export function RoomView({
     save([...settled].map(([key, at]) => ({ key, at })));
   });
 
-  // A press on a card: draw a link (move at once), or lift its cluster to move it (hold still a moment). Alt+arrows move too.
-  // A door (ADR 0032) moves as soon as it is dragged.
+  // A press on a card: moved at once, lifts and drags its cluster (dropping onto a door puts it in that room);
+  // held still a moment, starts drawing a link to another card. Alt+arrows move too.
+  // A door (ADR 0032) always moves when dragged.
   const down = (e: PointerEvent<HTMLDivElement>, key: string) => {
     if (e.button !== 0 || linking) return;
     const target = e.target as HTMLElement;
@@ -400,20 +402,32 @@ export function RoomView({
     const cardKey = door ? key : (target.closest<HTMLElement>('[data-card-key]')?.dataset.cardKey ?? key);
     const el = e.currentTarget;
     const pointerId = e.pointerId;
-    const timer = window.setTimeout(() => {
-      const g = gesture.current;
-      if (!g || g.mode !== 'press') return;
-      g.mode = 'lift';
-      try {
-        el.setPointerCapture(pointerId);
-      } catch {
-        // the pointer is already gone
-      }
-      setPressing(null);
-      setLifted(key);
-    }, HOLD_MS);
-    gesture.current = { cardKey, clusterKey: key, sx: e.clientX, sy: e.clientY, x0: at.x, y0: at.y, mode: 'press', timer, el, pointerId, over: null, door, overDoor: null };
-    setPressing(cardKey);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const timer = door
+      ? 0
+      : window.setTimeout(() => {
+          const g = gesture.current;
+          if (!g || g.mode !== 'press') return;
+          g.mode = 'connect';
+          try {
+            el.setPointerCapture(pointerId);
+          } catch {
+            // the pointer is already gone
+          }
+          setPressing(null);
+          const origin = canvas.current?.getBoundingClientRect();
+          setConnecting({
+            from: cardKey,
+            x: origin ? (sx - origin.left) / zoom : at.x,
+            y: origin ? (sy - origin.top) / zoom : at.y,
+            moved: false,
+            over: null,
+            overDoor: null,
+          });
+        }, HOLD_MS);
+    gesture.current = { cardKey, clusterKey: key, sx, sy, x0: at.x, y0: at.y, mode: 'press', timer, el, pointerId, over: null, door, overDoor: null };
+    if (!door) setPressing(cardKey);
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const g = gesture.current;
@@ -424,10 +438,10 @@ export function RoomView({
     const dy = rawDy / zoom;
     if (g.mode === 'press') {
       if (Math.hypot(rawDx, rawDy) < 6) return;
-      window.clearTimeout(g.timer);
-      g.mode = g.door ? 'lift' : 'connect';
+      if (g.timer) window.clearTimeout(g.timer);
+      g.mode = 'lift';
       setPressing(null);
-      if (g.door) setLifted(g.clusterKey);
+      setLifted(g.clusterKey);
       try {
         g.el.setPointerCapture(e.pointerId);
       } catch {
@@ -436,6 +450,26 @@ export function RoomView({
     }
     if (g.mode === 'lift') {
       setSpots((m) => new Map(m).set(g.clusterKey, { x: Math.max(0, Math.round(g.x0 + dx)), y: Math.max(0, Math.round(g.y0 + dy)) }));
+      // Dragging a card onto a door puts it into that room (ADR 0032).
+      let hitDoor: string | null = null;
+      if (!g.door && view) {
+        const origin = canvas.current?.getBoundingClientRect();
+        if (origin) {
+          const px = (e.clientX - origin.left) / zoom;
+          const py = (e.clientY - origin.top) / zoom;
+          for (const d of view.doors) {
+            const dk = doorKey(d.id);
+            const dat = spots.get(dk);
+            const dsz = sizes.get(dk);
+            if (dat && dsz && px >= dat.x && px <= dat.x + dsz.w && py >= dat.y && py <= dat.y + dsz.h) {
+              hitDoor = d.id;
+              break;
+            }
+          }
+        }
+      }
+      g.overDoor = hitDoor;
+      setLiftedOverDoor((was) => (was === hitDoor ? was : hitDoor));
       return;
     }
     const origin = canvas.current?.getBoundingClientRect();
@@ -443,15 +477,15 @@ export function RoomView({
     const under = document.elementFromPoint(e.clientX, e.clientY);
     const hit = under?.closest<HTMLElement>('[data-card-key]')?.dataset.cardKey ?? null;
     g.over = hit && hit !== g.cardKey ? hit : null;
-    // Over a door: let go, and the thing goes in that room (ADR 0032).
+    // Over a door while drawing a link: let go, and the thing goes in that room too (ADR 0032).
     g.overDoor = g.over ? null : (under?.closest<HTMLElement>('[data-door-id]')?.dataset.doorId ?? null);
-    setConnecting({ from: g.cardKey, x: (e.clientX - origin.left) / zoom, y: (e.clientY - origin.top) / zoom, over: g.over, overDoor: g.overDoor });
+    setConnecting({ from: g.cardKey, x: (e.clientX - origin.left) / zoom, y: (e.clientY - origin.top) / zoom, moved: true, over: g.over, overDoor: g.overDoor });
   };
   const up = () => {
     const g = gesture.current;
     gesture.current = null;
     if (!g) return;
-    window.clearTimeout(g.timer);
+    if (g.timer) window.clearTimeout(g.timer);
     setPressing(null);
     // Let go without moving: a click, which the card's button takes.
     if (g.mode === 'press') return;
@@ -461,6 +495,12 @@ export function RoomView({
     }, 0);
     if (g.mode === 'lift') {
       setLifted(null);
+      setLiftedOverDoor(null);
+      if (!g.door && g.overDoor) {
+        setSpots((m) => new Map(m).set(g.clusterKey, { x: g.x0, y: g.y0 }));
+        void putInDoor(g.cardKey, g.overDoor);
+        return;
+      }
       const at = spots.get(g.clusterKey);
       if (at && (at.x !== g.x0 || at.y !== g.y0)) save([{ key: g.clusterKey, at }]);
       // Drawn again, so a cluster dropped onto another is set apart.
@@ -471,7 +511,7 @@ export function RoomView({
     if (g.over) void connect(g.cardKey, g.over);
     else if (g.overDoor) void putInDoor(g.cardKey, g.overDoor);
   };
-  /** A card drawn onto a door goes in that room too; it stays here until taken out (ADR 0032). */
+  /** A card dropped onto a door goes in that room too; it stays here until taken out (ADR 0032). */
   const putInDoor = async (cardKey: string, doorId: string) => {
     const ref = refOf(cardKey);
     const card = view?.clusters.flatMap((c) => c.cards).find((c) => c.kind === ref.kind && c.id === ref.id);
@@ -482,9 +522,10 @@ export function RoomView({
   const cancel = () => {
     const g = gesture.current;
     gesture.current = null;
-    if (g) window.clearTimeout(g.timer);
+    if (g?.timer) window.clearTimeout(g.timer);
     setPressing(null);
     setLifted(null);
+    setLiftedOverDoor(null);
     setConnecting(null);
   };
   const nudge = (e: KeyboardEvent, key: string) => {
@@ -598,7 +639,7 @@ export function RoomView({
           ? [
               {
                 label: 'Link to…',
-                hint: 'Then pick the card it links to (or drag from this card to it)',
+                hint: 'Then pick the card it links to (or hold this card and drag to it)',
                 onSelect: () => setLinking({ key: `${c.kind}:${c.id}`, title: c.title }),
                 testId: 'menu-link-to',
               },
@@ -661,7 +702,7 @@ export function RoomView({
           onDoubleClick={() => {
             if (!linking) onOpen(c.kind, c.id);
           }}
-          title={pickable ? `Link “${linking?.title}” to this` : c.quote ? `Asked about “${c.quote}”` : 'Click to inspect · Double-click to open'}
+          title={pickable ? `Link “${linking?.title}” to this` : c.quote ? `Asked about “${c.quote}”` : 'Click to inspect · Double-click to open · Drag to move · Hold to link'}
           data-testid="room-card-open"
         >
           {head && (
@@ -1244,7 +1285,7 @@ export function RoomView({
                 {LINK_WORDS[k]}
               </span>
             ))}
-            <span className="hint room-gesture-hint">Click to inspect · Drag card → card to link · Hold to move</span>
+            <span className="hint room-gesture-hint">Click to inspect · Drag to move · Hold to link</span>
           </div>
           <div className="board-toolbar-group board-toolbar-right">
             {/* biome-ignore lint/a11y/useSemanticElements: zoom controls for the spatial board */}
@@ -1283,7 +1324,7 @@ export function RoomView({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a surface things are dropped on */}
       <div
         ref={canvas}
-        className={`room-canvas${dropOver ? ' drop-over' : ''}`}
+        className={`room-canvas${dropOver ? ' drop-over' : ''}${connecting ? ' is-connecting' : ''}`}
         style={{
           minWidth: maxX + EDGE,
           minHeight: Math.max(420, maxY + 160),
@@ -1339,7 +1380,7 @@ export function RoomView({
             );
           })}
         </svg>
-        {connecting && cardBoxes.get(connecting.from) && (
+        {connecting?.moved && cardBoxes.get(connecting.from) && (
           <svg className="connect-line" aria-hidden width={maxX + EDGE} height={Math.max(420, maxY + 160)}>
             {(() => {
               const a = cardBoxes.get(connecting.from) as Box;
@@ -1388,7 +1429,7 @@ export function RoomView({
               <DoorCard
                 door={d}
                 also={also}
-                target={connecting?.overDoor === d.id}
+                target={connecting?.overDoor === d.id || liftedOverDoor === d.id}
                 onOpen={() => {
                   if (!swallow.current) rooms.openRoom(d.id, through);
                 }}

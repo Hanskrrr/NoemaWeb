@@ -5634,10 +5634,21 @@ body.moving * {
 .room-card-open {
   cursor: pointer;
 }
-/* A press on a card: held, a ring fills, then the cluster lifts to be moved. */
+/* A press on a card: held still a moment, a violet ring fills, then link-drawing starts. */
 .room-card.is-pressing {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--k, var(--accent)) 55%, transparent);
-  transition: box-shadow 0.7s linear;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lf-b, var(--accent)) 55%, transparent);
+  transition: box-shadow 0.45s linear;
+}
+.room-canvas.is-connecting,
+.room-canvas.is-connecting .room-card-open {
+  cursor: crosshair;
+}
+.room-card.is-linking {
+  outline: 2px solid var(--lf-b, var(--accent));
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--lf-b, var(--accent)) 22%, transparent),
+    0 10px 24px -14px color-mix(in srgb, var(--lf-b, var(--accent)) 75%, transparent);
 }
 .room-cluster.is-lifted {
   cursor: grabbing;

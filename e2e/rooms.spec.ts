@@ -209,10 +209,13 @@ test('read with AI: summaries whose points open the words they quote; suggested 
   // Once up to date, Read again lives quietly in the room menu rather than crowding the header.
   await expect(page.getByTestId('room-read')).toHaveCount(0);
 
-  // A summary on each card; its first point opens the source at the words it quotes.
+  // A calm summary preview on each card; clicking the card opens the Board Inspector beside the map, where its points open the words they quote.
   const card = page.locator(`[data-testid=room-card][data-id="${a}"]`);
   await expect(card.getByTestId('room-gist')).toContainText('Fake summary of “Ring all-reduce”');
-  await card.getByTestId('room-point').first().click();
+  await card.getByTestId('room-card-open').click();
+  const inspector = page.getByTestId('board-inspector');
+  await expect(inspector).toBeVisible();
+  await inspector.getByTestId('room-point').first().click();
   await expect(page).toHaveURL(new RegExp(`#/s/${a}`));
   await expect.poll(() => highlighted(page, 'noema-found')).toContain('Ring all-reduce');
   await page.goBack();
@@ -361,8 +364,12 @@ test('drag from one card to another to link them: the line glows while the AI ch
   await page.mouse.up();
   await expect(page.getByTestId('room-status')).toContainText('Those two are linked already');
   await expect(page.getByTestId('item-line')).toHaveCount(1);
-  // A click still opens the card.
+  // A click selects the card in the Board Inspector; Open ↗ opens the item itself.
   await to.getByTestId('room-card-open').click();
+  const inspector = page.getByTestId('board-inspector');
+  await expect(inspector).toBeVisible();
+  await expect(inspector.getByTestId('board-inspector-title')).toHaveText('Activation memory');
+  await inspector.getByTestId('board-inspector-open').click();
   await expect(page).toHaveURL(new RegExp(`#/s/${a}`));
 });
 
@@ -544,6 +551,96 @@ test('rooms in rooms: a room put in a bigger one is a door there; through it, th
   await expect(page.getByTestId('room-door-brief')).toContainText('Fake brief of “ML systems”');
   await page.getByTestId('room-read').click();
   await expect(page.getByTestId('room-brief-text')).toHaveText('Fake brief of “Machine learning”: 1 things, read in order. Its rooms: ML systems.');
+});
+
+test('Board workspace: primary tab beside Materials and Concepts; spotlight filters focus cards; zoom scales cleanly; Inspector shows details and opens items', async ({
+  page,
+  request,
+}) => {
+  await freshThread(request);
+  const nb = await notebookId(request);
+  const noteWith = async (title: string, text: string) => {
+    const id = await addNote(request, title);
+    await request.post(`/api/notes/${id}/blocks`, { data: { id: ulidish(), after: null, content: text }, headers: H });
+    return id;
+  };
+  const a = await noteWith('Moss blanket', '**Moss blanket** is the winter cover of a glowfin. It keeps warmth in.');
+  const b = await noteWith('Winter den', '**Winter den** is a hole dug under the roots. The **moss blanket** lines it.');
+  const c = await noteWith('Ice fishing', 'Glowfins fish through holes in the ice.');
+  const room = ulidish();
+  await request.post(`/api/notebooks/${nb}/rooms`, {
+    data: {
+      id: room,
+      title: 'Palace study',
+      items: [
+        { kind: 'note', id: a },
+        { kind: 'note', id: b },
+        { kind: 'note', id: c },
+      ],
+    },
+    headers: H,
+  });
+  await request.post(`/api/rooms/${room}/read`, { headers: H });
+  await expect
+    .poll(async () => (await (await request.get(`/api/rooms/${room}`)).json()).reading?.phase, { timeout: 30_000 })
+    .toBe('done');
+  await request.post(`/api/rooms/${room}/concepts/keep`, { headers: H });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/#/room/${room}`);
+
+  // Board is a first-class top tab alongside Materials and Concepts.
+  const modes = page.getByTestId('room-modes');
+  await expect(modes.getByTestId('room-mode-folders')).toBeVisible();
+  await expect(modes.getByTestId('room-mode-concepts')).toBeVisible();
+  await expect(modes.getByTestId('room-mode-board')).toBeVisible();
+  await expect(modes.getByTestId('room-mode-board')).toHaveAttribute('aria-pressed', 'true');
+
+  // Calm Board toolbar: spotlight concept focuses matching cards and dims unrelated ones.
+  await expect(page.getByTestId('board-toolbar')).toBeVisible();
+  const conceptSelect = page.getByTestId('board-concept-focus');
+  const denOption = await conceptSelect.locator('option').evaluateAll((opts) => opts.find((o) => /winter den/i.test(o.textContent ?? ''))?.getAttribute('value') ?? '');
+  expect(denOption).not.toBe('');
+  await conceptSelect.selectOption(denOption);
+  const denCard = page.locator(`[data-testid=room-card][data-id="${b}"]`);
+  const iceCard = page.locator(`[data-testid=room-card][data-id="${c}"]`);
+  await expect(denCard).toHaveClass(/is-focused/);
+  await expect(iceCard).toHaveClass(/is-dimmed/);
+  await page.getByTestId('board-focus-all').click();
+  await expect(iceCard).not.toHaveClass(/is-dimmed/);
+
+  // Still open spotlight highlights cards with open questions.
+  const openFilter = page.getByTestId('board-focus-open');
+  if ((await openFilter.count()) > 0) {
+    await openFilter.click();
+    await expect(openFilter).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('board-focus-all').click();
+  }
+
+  // Zoom controls update scale cleanly and reset to 100%.
+  await expect(page.getByTestId('board-zoom-reset')).toHaveText('100%');
+  await page.getByTestId('board-zoom-out').click();
+  await expect(page.getByTestId('board-zoom-reset')).toHaveText('85%');
+  await page.getByTestId('board-zoom-in').click();
+  await expect(page.getByTestId('board-zoom-reset')).toHaveText('100%');
+  await page.getByTestId('board-zoom-fit').click();
+  await page.getByTestId('board-zoom-reset').click();
+  await expect(page.getByTestId('board-zoom-reset')).toHaveText('100%');
+
+  // Clicking a card opens the persistent right-side Board Inspector with its summary, concepts, and actions.
+  await denCard.getByTestId('room-card-open').click();
+  const inspector = page.getByTestId('board-inspector');
+  await expect(inspector).toBeVisible();
+  await expect(inspector.getByTestId('board-inspector-title')).toHaveText('Winter den');
+  await expect(inspector).toContainText('Fake summary of “Winter den”');
+  await expect(inspector).toContainText('winter den');
+  await inspector.getByTestId('board-inspector-close').click();
+  await expect(inspector).toHaveCount(0);
+
+  // Double-click or the quick jump button opens the item directly.
+  await denCard.hover();
+  await denCard.getByTestId('room-card-jump').click();
+  await expect(page).toHaveURL(new RegExp(`#/note/${b}`));
 });
 
 /** What covers what on the map of a room. */

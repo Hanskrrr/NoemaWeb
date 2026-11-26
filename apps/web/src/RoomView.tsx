@@ -46,6 +46,7 @@ import {
   useState,
 } from 'react';
 import { ApiFailure, api } from './api.ts';
+import { type BoardFocus, boardFocusMatches, clampZoom, fitZoom, ZOOM_STEP } from './boardView.ts';
 import { openMenu } from './ContextMenu.tsx';
 import { deleteItems, useItems } from './itemMenu.ts';
 import { addDropped, droppedItem, droppedRoom, isItemDrag, isOutsideDrag, isRoomDrag, takeOutsideDrop } from './drag.ts';
@@ -77,13 +78,13 @@ type Cluster = RoomViewData['clusters'][number];
 const doorKey = (id: string) => `room:${id}`;
 const isDoorKey = (key: string) => key.startsWith('room:');
 
-/** The ways to see a room: Materials and Concepts are primary; Board and Path stay available in the room menu. */
+/** The ways to see a room: Materials, Concepts, and Board (spatial palace) are primary; Path stays available in the room menu. */
 export type RoomMode = 'folders' | 'concepts' | 'path' | 'board';
 const MODES: Array<{ mode: RoomMode; label: string; glyph: string; title: string; primary: boolean }> = [
   { mode: 'folders', label: 'Materials', glyph: '☰', title: 'Rooms inside, sources, threads and notes as a filterable list', primary: true },
   { mode: 'concepts', label: 'Concepts', glyph: '◎', title: 'Key ideas in a topic tree or study order, with a live inspector', primary: true },
+  { mode: 'board', label: 'Board', glyph: '▦', title: 'Your spatial knowledge palace: clusters, doors, heat and hand-drawn AI links', primary: true },
   { mode: 'path', label: 'Path', glyph: '→', title: 'As an order to study in, from the links you kept', primary: false },
-  { mode: 'board', label: 'Board', glyph: '▦', title: 'As a spatial map you arrange: clusters, doors and lines', primary: false },
 ];
 const isMode = (m: unknown): m is RoomMode => MODES.some((x) => x.mode === m);
 function modeOf(roomId: string): RoomMode {
@@ -153,7 +154,11 @@ export function RoomView({
   const [linking, setLinking] = useState<{ key: string; title: string } | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [roomWidth, setRoomWidth] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [boardFocus, setBoardFocus] = useState<BoardFocus>({ kind: 'all' });
+  const [boardSelected, setBoardSelected] = useState<string | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
+  const mapScroll = useRef<HTMLDivElement>(null);
   /**
    * A press on a card (ADR 0029): moved at once, it draws a link to the card it is let go on; held still for a
    * moment, the card's cluster lifts and moves; let go without moving, it was a click.
@@ -325,16 +330,16 @@ export function RoomView({
     const same =
       measured.size === sizes.size && [...measured].every(([k, s]) => sizes.get(k)?.w === s.w && sizes.get(k)?.h === s.h);
     if (!same) setSizes(measured);
-    // Where each card is in the room, for the links.
+    // Where each card is in unscaled canvas coordinates, for the links.
     const origin = canvas.current.getBoundingClientRect();
     const boxes = new Map<string, Box>();
     for (const el of canvas.current.querySelectorAll<HTMLElement>('[data-card-key]')) {
       const r = el.getBoundingClientRect();
       boxes.set(el.dataset.cardKey as string, {
-        x: Math.round(r.left - origin.left),
-        y: Math.round(r.top - origin.top),
-        w: Math.round(r.width),
-        h: Math.round(r.height),
+        x: Math.round((r.left - origin.left) / zoom),
+        y: Math.round((r.top - origin.top) / zoom),
+        w: Math.round(r.width / zoom),
+        h: Math.round(r.height / zoom),
       });
     }
     const moved =
@@ -388,7 +393,7 @@ export function RoomView({
   const down = (e: PointerEvent<HTMLDivElement>, key: string) => {
     if (e.button !== 0 || linking) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.room-point, input, select, textarea, a')) return;
+    if (target.closest('.room-point, .room-card-jump, input, select, textarea, a')) return;
     const at = spots.get(key);
     if (!at) return;
     const door = isDoorKey(key);
@@ -413,10 +418,12 @@ export function RoomView({
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const g = gesture.current;
     if (!g) return;
-    const dx = e.clientX - g.sx;
-    const dy = e.clientY - g.sy;
+    const rawDx = e.clientX - g.sx;
+    const rawDy = e.clientY - g.sy;
+    const dx = rawDx / zoom;
+    const dy = rawDy / zoom;
     if (g.mode === 'press') {
-      if (Math.hypot(dx, dy) < 6) return;
+      if (Math.hypot(rawDx, rawDy) < 6) return;
       window.clearTimeout(g.timer);
       g.mode = g.door ? 'lift' : 'connect';
       setPressing(null);
@@ -428,7 +435,7 @@ export function RoomView({
       }
     }
     if (g.mode === 'lift') {
-      setSpots((m) => new Map(m).set(g.clusterKey, { x: Math.max(0, g.x0 + dx), y: Math.max(0, g.y0 + dy) }));
+      setSpots((m) => new Map(m).set(g.clusterKey, { x: Math.max(0, Math.round(g.x0 + dx)), y: Math.max(0, Math.round(g.y0 + dy)) }));
       return;
     }
     const origin = canvas.current?.getBoundingClientRect();
@@ -438,7 +445,7 @@ export function RoomView({
     g.over = hit && hit !== g.cardKey ? hit : null;
     // Over a door: let go, and the thing goes in that room (ADR 0032).
     g.overDoor = g.over ? null : (under?.closest<HTMLElement>('[data-door-id]')?.dataset.doorId ?? null);
-    setConnecting({ from: g.cardKey, x: e.clientX - origin.left, y: e.clientY - origin.top, over: g.over, overDoor: g.overDoor });
+    setConnecting({ from: g.cardKey, x: (e.clientX - origin.left) / zoom, y: (e.clientY - origin.top) / zoom, over: g.over, overDoor: g.overDoor });
   };
   const up = () => {
     const g = gesture.current;
@@ -508,7 +515,10 @@ export function RoomView({
   // Dropping: a thread, source or note from a list; files and links from outside, read as sources.
   const dropAt = (e: DragEvent): Spot => {
     const r = canvas.current?.getBoundingClientRect();
-    return { x: Math.max(0, Math.round(e.clientX - (r?.left ?? 0) - 24)), y: Math.max(0, Math.round(e.clientY - (r?.top ?? 0) - 16)) };
+    return {
+      x: Math.max(0, Math.round((e.clientX - (r?.left ?? 0)) / zoom - 24)),
+      y: Math.max(0, Math.round((e.clientY - (r?.top ?? 0)) / zoom - 16)),
+    };
   };
   // In Folders there is no map: Noema places what is dropped when the Board is next seen.
   const onDrop = (e: DragEvent) => {
@@ -604,16 +614,32 @@ export function RoomView({
       c.title || 'Untitled',
     );
 
+  const focusSet = boardFocusMatches(view, boardFocus);
+  const openBoardCount = boardFocusMatches(view, { kind: 'open' })?.size ?? 0;
+  const boardConcepts = view.concepts.filter((c) => !isTopic(c, view.concepts));
+  const canvasW = Math.max(maxX + EDGE, roomWidth || 0);
+  const canvasH = Math.max(420, maxY + 160);
+  const fitBoard = () => {
+    const vp = mapScroll.current;
+    if (!vp) return;
+    const contentW = maxX + EDGE;
+    const contentH = Math.max(420, maxY + 80);
+    setZoom(fitZoom(contentW, contentH, vp.clientWidth - 16, Math.max(420, window.innerHeight - 280)));
+  };
+
   const cardButton = (c: RoomCard, head: boolean) => {
     const open = c.kind !== 'note' ? c.marks.open : 0;
     const marks = marksOf(c);
     const key = `${c.kind}:${c.id}`;
     const gist = view.gists[key];
     const pickable = linking !== null && linking.key !== key;
+    const selectedOnBoard = boardSelected === key;
+    const dimmed = focusSet !== null && !focusSet.has(key);
+    const focused = focusSet !== null && focusSet.has(key);
     return (
-      // biome-ignore lint/a11y/noStaticElementInteractions: right-click is a shortcut; its button opens the thing, the menu key works on it
+      // biome-ignore lint/a11y/noStaticElementInteractions: right-click is a shortcut; its button selects or opens the thing
       <div
-        className={`room-card${head ? ' is-head' : ''} kind-${c.kind}${pickable || connecting?.over === key ? ' is-target' : ''}${linking?.key === key || connecting?.from === key ? ' is-linking' : ''}${pressing === key ? ' is-pressing' : ''}${reading?.current.includes(key) ? ' is-reading' : ''}`}
+        className={`room-card${head ? ' is-head' : ''} kind-${c.kind}${pickable || connecting?.over === key ? ' is-target' : ''}${linking?.key === key || connecting?.from === key ? ' is-linking' : ''}${pressing === key ? ' is-pressing' : ''}${reading?.current.includes(key) ? ' is-reading' : ''}${selectedOnBoard ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}${focused ? ' is-focused' : ''}`}
         style={{ '--heat': Math.min(1, c.marks.questions / 12) } as CSSProperties}
         onMouseEnter={() => setFocusKey(key)}
         onMouseLeave={() => setFocusKey((k) => (k === key ? null : k))}
@@ -630,9 +656,12 @@ export function RoomView({
           onClick={() => {
             if (swallow.current) return;
             if (pickable) void linkTo({ kind: c.kind, id: c.id });
-            else if (!linking) onOpen(c.kind, c.id);
+            else if (!linking) setBoardSelected((was) => (was === key ? null : key));
           }}
-          title={pickable ? `Link “${linking?.title}” to this` : c.quote ? `Asked about “${c.quote}”` : undefined}
+          onDoubleClick={() => {
+            if (!linking) onOpen(c.kind, c.id);
+          }}
+          title={pickable ? `Link “${linking?.title}” to this` : c.quote ? `Asked about “${c.quote}”` : 'Click to inspect · Double-click to open'}
           data-testid="room-card-open"
         >
           {head && (
@@ -658,37 +687,25 @@ export function RoomView({
             </span>
           )}
         </button>
+        <button
+          type="button"
+          className="room-card-jump"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen(c.kind, c.id);
+          }}
+          title={`Open “${c.title || 'Untitled'}”`}
+          aria-label={`Open “${c.title || 'Untitled'}”`}
+          data-testid="room-card-jump"
+        >
+          ↗
+        </button>
         {gist && (
           <div className={`room-gist${gist.fresh ? '' : ' is-stale'}`} data-testid="room-gist">
             <p title={gist.fresh ? `Written by ${gist.model}` : 'Written before it changed: read the room again'}>
               <span className="room-gist-by">AI{gist.fresh ? '' : ', older'} · </span>
               {gist.text}
             </p>
-            {gist.points.length > 0 && (
-              <ul className="room-points">
-                {gist.points.map((p, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
-                  <li key={i}>
-                    {p.target ? (
-                      <button
-                        type="button"
-                        className="room-point"
-                        onClick={() => p.target && onOpenTarget(p.target)}
-                        title={p.target.quote ? `“${p.target.quote}”` : 'Open where it is'}
-                        data-testid="room-point"
-                      >
-                        <span aria-hidden>↗ </span>
-                        {p.text}
-                      </button>
-                    ) : (
-                      <span className="room-point is-unfound" title="Its words were not found in the original">
-                        {p.text}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
           </div>
         )}
       </div>
@@ -744,20 +761,11 @@ export function RoomView({
           ? [{ label: 'Read again with AI', onSelect: () => void startReading(), testId: 'room-read-again' }]
           : []),
         {
-          label: 'View as Board (map)',
-          checked: mode === 'board',
-          onSelect: () => show('board'),
-          testId: 'room-mode-board',
-        },
-        {
           label: 'View as Study path',
           checked: mode === 'path',
           onSelect: () => show('path'),
           testId: 'room-mode-path',
         },
-        ...(mode === 'board' && blocks(view).length > 1
-          ? [{ label: 'Arrange map', onSelect: arrange, testId: 'room-arrange' }]
-          : []),
         ...(rooms.rooms.length > 1
           ? [{ label: 'Merge into…', onSelect: () => setMerging((m) => !m), testId: 'room-merge' }]
           : []),
@@ -871,7 +879,7 @@ export function RoomView({
             className="quiet room-more"
             onClick={openRoomMenu}
             aria-label="More room actions"
-            title="Choose items, Board, Study path, Merge, Delete"
+            title="Choose items, Study path, Merge, Delete"
             data-testid="room-more"
           >
             ⋯
@@ -1187,24 +1195,100 @@ export function RoomView({
           }
         />
       )}
-      {mode === 'board' && view.clusters.length > 0 && (
-        <div className="room-legend" data-testid="room-legend">
-          {LINK_KINDS.filter((k) => kept.some((l) => l.kind === k)).map((k) => (
-            <span key={k} className={`legend-kind kind-${k}`}>
-              {LINK_WORDS[k]}
-            </span>
-          ))}
-          <span className="hint room-gesture-hint">Drag from a card to another to link them; hold a card a moment to move it.</span>
+      {mode === 'board' && (view.clusters.length > 0 || view.doors.length > 0) && (
+        <div className="board-toolbar" data-testid="board-toolbar">
+          <div className="board-toolbar-group">
+            {/* biome-ignore lint/a11y/useSemanticElements: spotlight filter buttons for the spatial canvas */}
+            <div className="board-focus-pills" role="group" aria-label="Spotlight on board" data-testid="board-focus">
+              <button
+                type="button"
+                className={boardFocus.kind === 'all' ? 'is-on' : ''}
+                aria-pressed={boardFocus.kind === 'all'}
+                onClick={() => setBoardFocus({ kind: 'all' })}
+                data-testid="board-focus-all"
+              >
+                All
+              </button>
+              {openBoardCount > 0 && (
+                <button
+                  type="button"
+                  className={`is-open-filter${boardFocus.kind === 'open' ? ' is-on' : ''}`}
+                  aria-pressed={boardFocus.kind === 'open'}
+                  onClick={() => setBoardFocus((f) => (f.kind === 'open' ? { kind: 'all' } : { kind: 'open' }))}
+                  data-testid="board-focus-open"
+                >
+                  ? Still open · {openBoardCount}
+                </button>
+              )}
+            </div>
+            {boardConcepts.length > 0 && (
+              <select
+                className="board-concept-select"
+                value={boardFocus.kind === 'concept' ? boardFocus.id : ''}
+                onChange={(e) => setBoardFocus(e.target.value ? { kind: 'concept', id: e.target.value } : { kind: 'all' })}
+                aria-label="Spotlight a concept on the board"
+                data-testid="board-concept-focus"
+              >
+                <option value="">Spotlight concept…</option>
+                {boardConcepts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {CONCEPT_GLYPH} {c.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div className="room-legend" data-testid="room-legend">
+            {LINK_KINDS.filter((k) => kept.some((l) => l.kind === k)).map((k) => (
+              <span key={k} className={`legend-kind kind-${k}`}>
+                {LINK_WORDS[k]}
+              </span>
+            ))}
+            <span className="hint room-gesture-hint">Click to inspect · Drag card → card to link · Hold to move</span>
+          </div>
+          <div className="board-toolbar-group board-toolbar-right">
+            {/* biome-ignore lint/a11y/useSemanticElements: zoom controls for the spatial board */}
+            <div className="board-zoom" role="group" aria-label="Board zoom" data-testid="board-zoom">
+              <button type="button" className="quiet" onClick={() => setZoom((z) => clampZoom(z - ZOOM_STEP))} aria-label="Zoom out" data-testid="board-zoom-out">
+                −
+              </button>
+              <button type="button" className="quiet board-zoom-pct" onClick={() => setZoom(1)} title="Reset zoom to 100%" data-testid="board-zoom-reset">
+                {Math.round(zoom * 100)}%
+              </button>
+              <button type="button" className="quiet" onClick={() => setZoom((z) => clampZoom(z + ZOOM_STEP))} aria-label="Zoom in" data-testid="board-zoom-in">
+                +
+              </button>
+              <button type="button" className="quiet" onClick={fitBoard} title="Fit the whole board in view" data-testid="board-zoom-fit">
+                Fit
+              </button>
+            </div>
+            {blocks(view).length > 1 && (
+              <button type="button" className="quiet" onClick={arrange} title="Place every cluster again, in the order they came in" data-testid="room-arrange">
+                Arrange
+              </button>
+            )}
+          </div>
         </div>
       )}
       {/* The map scrolls sideways in its own space: with the Assistant beside it, nothing goes under it. */}
-      {mode === 'board' && (
-      <div className="room-map" data-testid="room-map">
+      {mode === 'board' && (() => {
+        const selectedCard = boardSelected ? (cards.get(boardSelected) ?? null) : null;
+        return (
+      <div className={`board-workspace${selectedCard ? ' has-inspector' : ''}`}>
+      <div className="room-map" ref={mapScroll} data-testid="room-map">
+      <div
+        className="room-stage"
+        style={zoom === 1 ? undefined : { width: Math.round(canvasW * zoom), height: Math.round(canvasH * zoom) }}
+      >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a surface things are dropped on */}
       <div
         ref={canvas}
         className={`room-canvas${dropOver ? ' drop-over' : ''}`}
-        style={{ minWidth: maxX + EDGE, minHeight: Math.max(420, maxY + 160) }}
+        style={{
+          minWidth: maxX + EDGE,
+          minHeight: Math.max(420, maxY + 160),
+          ...(zoom === 1 ? {} : { width: canvasW, height: canvasH, transform: `scale(${zoom})`, transformOrigin: '0 0' }),
+        }}
         onDragOver={(e) => {
           if (!isItemDrag(e) && !isOutsideDrag(e) && !isRoomDrag(e)) return;
           e.preventDefault();
@@ -1379,7 +1463,30 @@ export function RoomView({
         })}
       </div>
       </div>
+      </div>
+      {selectedCard && (
+        <BoardInspector
+          card={selectedCard}
+          view={view}
+          titles={cards}
+          onOpen={() => onOpen(selectedCard.kind, selectedCard.id)}
+          onOpenTarget={onOpenTarget}
+          onLinkTo={() => setLinking({ key: `${selectedCard.kind}:${selectedCard.id}`, title: selectedCard.title })}
+          onSelectCard={(k) => setBoardSelected(k)}
+          onEditLink={(id) => setEditing(id)}
+          onOpenConcept={(id) => {
+            setConceptOn(id);
+            show('concepts');
+          }}
+          onSpotlightConcept={(id) => setBoardFocus((f) => (f.kind === 'concept' && f.id === id ? { kind: 'all' } : { kind: 'concept', id }))}
+          activeSpotlightConcept={boardFocus.kind === 'concept' ? boardFocus.id : null}
+          onAskAbout={(text) => setAskSeed((s) => ({ text, n: (s?.n ?? 0) + 1 }))}
+          onClose={() => setBoardSelected(null)}
+        />
       )}
+      </div>
+        );
+      })()}
       </div>
       <CreateHere
         title={room.title}
@@ -2317,5 +2424,165 @@ function UnifiedReview({
         </div>
       )}
     </section>
+  );
+}
+
+/** Persistent side inspector for a selected Board card: full AI summary, clickable quotes, concepts here, links, and open questions. */
+function BoardInspector({
+  card,
+  view,
+  titles,
+  onOpen,
+  onOpenTarget,
+  onLinkTo,
+  onSelectCard,
+  onEditLink,
+  onOpenConcept,
+  onSpotlightConcept,
+  activeSpotlightConcept,
+  onAskAbout,
+  onClose,
+}: {
+  card: RoomCard;
+  view: RoomViewData;
+  titles: Map<string, RoomCard>;
+  onOpen: () => void;
+  onOpenTarget: (target: VaultTarget) => void;
+  onLinkTo: () => void;
+  onSelectCard: (key: string) => void;
+  onEditLink: (linkId: string) => void;
+  onOpenConcept: (conceptId: string) => void;
+  onSpotlightConcept: (conceptId: string) => void;
+  activeSpotlightConcept: string | null;
+  onAskAbout: (text: string) => void;
+  onClose: () => void;
+}) {
+  const key = `${card.kind}:${card.id}`;
+  const gist = view.gists[key];
+  const marks = marksOf(card);
+  const openSides = card.kind !== 'note' ? card.marks.open : 0;
+  const openBrief = (view.brief?.open ?? []).filter((o) => o.item && o.item.kind !== 'room' && `${o.item.kind}:${o.item.id}` === key);
+  const cardLinks = view.itemLinks.filter(
+    (l) => l.status === 'accepted' && (`${l.from.kind}:${l.from.id}` === key || `${l.to.kind}:${l.to.id}` === key),
+  );
+  const cardConcepts = view.concepts.filter((c) => !isTopic(c, view.concepts) && (c.members as string[]).includes(key));
+
+  return (
+    <aside className={`board-inspector kind-${card.kind}`} aria-label={`Inspect “${card.title || 'Untitled'}”`} data-testid="board-inspector">
+      <div className="board-inspector-top">
+        <span className="board-inspector-kind">
+          <span aria-hidden>{GLYPH[card.kind]} </span>
+          {kindName(card)}
+          {marks ? ` · ${marks}` : ''}
+        </span>
+        <button type="button" className="quiet inline" onClick={onClose} aria-label="Close inspector" data-testid="board-inspector-close">
+          ×
+        </button>
+      </div>
+      <h3 className="board-inspector-title" data-testid="board-inspector-title">
+        {card.title || 'Untitled'}
+      </h3>
+      <div className="board-inspector-actions">
+        <button type="button" className="primary" onClick={onOpen} data-testid="board-inspector-open">
+          Open ↗
+        </button>
+        <button type="button" className="quiet" onClick={onLinkTo} data-testid="board-inspector-link">
+          Link to…
+        </button>
+        <button type="button" className="quiet" onClick={() => onAskAbout(`About “${card.title || 'Untitled'}”: `)} data-testid="board-inspector-ask">
+          Ask about this
+        </button>
+      </div>
+      {gist && (
+        <div className={`board-inspector-gist${gist.fresh ? '' : ' is-stale'}`} data-testid="board-inspector-gist">
+          <p className="concepts-label">
+            AI · summary{gist.fresh ? '' : ' · older'}
+          </p>
+          <p className="board-inspector-gist-text">{gist.text}</p>
+          {gist.points.length > 0 && (
+            <ul className="room-points">
+              {gist.points.map((p, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
+                <li key={i}>
+                  {p.target ? (
+                    <button
+                      type="button"
+                      className="room-point"
+                      onClick={() => p.target && onOpenTarget(p.target)}
+                      title={p.target.quote ? `“${p.target.quote}”` : 'Open where it is'}
+                      data-testid="room-point"
+                    >
+                      <span aria-hidden>↗ </span>
+                      {p.text}
+                    </button>
+                  ) : (
+                    <span className="room-point is-unfound" title="Its words were not found in the original">
+                      {p.text}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {cardConcepts.length > 0 && (
+        <div className="board-inspector-section" data-testid="board-inspector-concepts">
+          <p className="concepts-label">Concepts here · {cardConcepts.length}</p>
+          <div className="board-inspector-chips">
+            {cardConcepts.map((c) => (
+              <span key={c.id} className={`concept-chip${activeSpotlightConcept === c.id ? ' is-on' : ''}`}>
+                <button type="button" className="quiet inline" onClick={() => onSpotlightConcept(c.id)} title="Spotlight this concept on the Board" data-testid="board-inspector-spotlight">
+                  {CONCEPT_GLYPH} {c.title}
+                </button>
+                <button type="button" className="quiet inline" onClick={() => onOpenConcept(c.id)} title="Open in Concepts" aria-label={`Open ${c.title} in Concepts`}>
+                  ↗
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {cardLinks.length > 0 && (
+        <div className="board-inspector-section" data-testid="board-inspector-links">
+          <p className="concepts-label">Links · {cardLinks.length}</p>
+          <ul className="board-inspector-link-list">
+            {cardLinks.map((l) => {
+              const out = `${l.from.kind}:${l.from.id}` === key;
+              const otherKey = out ? `${l.to.kind}:${l.to.id}` : `${l.from.kind}:${l.from.id}`;
+              const otherTitle = titles.get(otherKey)?.title || 'Untitled';
+              return (
+                <li key={l.id}>
+                  <span className={`legend-kind kind-${l.kind}`}>{linkWords(l)}</span>{' '}
+                  <button type="button" className="quiet inline" onClick={() => onSelectCard(otherKey)}>
+                    {out ? `→ ${otherTitle}` : `← ${otherTitle}`}
+                  </button>{' '}
+                  <button type="button" className="quiet inline hint" onClick={() => onEditLink(l.id)}>
+                    Edit
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {(openBrief.length > 0 || openSides > 0) && (
+        <div className="concept-open-box">
+          <p className="concepts-label">Still open</p>
+          <ul className="concept-open-list">
+            {openBrief.map((o, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list
+              <li key={i}>
+                <span>? {o.question}</span>{' '}
+                <button type="button" className="quiet inline" onClick={() => onAskAbout(o.question)}>
+                  Ask ↗
+                </button>
+              </li>
+            ))}
+            {openSides > 0 && <li>{plural(openSides, 'side question')} you did not come back from</li>}
+          </ul>
+        </div>
+      )}
+    </aside>
   );
 }

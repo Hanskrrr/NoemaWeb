@@ -117,10 +117,9 @@ test('a room opens in Folders: a room inside opens in place, a thing in two room
   await expect(page.getByTestId('note')).toBeVisible();
   await expect(page.getByTestId('note-rename')).toContainText('Activation notes');
 
-  // The Board (opened via the room menu), remembered for this room after a reload; a room not seen yet opens in the way last chosen.
+  // The Board (first-class view tab), remembered for this room after a reload; a room not seen yet opens in the way last chosen.
   await page.goto(`/#/room/${big}`);
-  await page.getByTestId('room-more').click();
-  await page.getByTestId('context-menu').getByTestId('room-mode-board').click();
+  await page.getByTestId('room-mode-board').click();
   await expect(page.getByTestId('room-canvas')).toBeVisible();
   await page.reload();
   await expect(page.getByTestId('room-canvas')).toBeVisible();

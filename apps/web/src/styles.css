@@ -8268,3 +8268,288 @@ button.room-fold:hover {
 .concept-under.is-suggested {
   font-style: italic;
 }
+
+/* The thought map (ThoughtMap.tsx): the whole outcome of a room's thinking, on one canvas. */
+.thought-map {
+  --tm-q: #ffffff;
+  --tm-q-line: #2f5d8a;
+  --tm-note: #fbf6e9;
+  --tm-note-line: #c8a24a;
+  --tm-concept: #efeafb;
+  --tm-concept-line: #7a5fc0;
+  --tm-source: #eef2f4;
+  --tm-source-line: #7c8b96;
+  --tm-trail: #d39a2a;
+  --tm-branch: #2f5d8a;
+  --tm-link: #1f8a70;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: calc(100vh - 360px);
+  min-height: 420px;
+  margin-top: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  .thought-map {
+    --tm-q: #1f252c;
+    --tm-q-line: #7fa8d6;
+    --tm-note: #2a261b;
+    --tm-note-line: #c8a24a;
+    --tm-concept: #262038;
+    --tm-concept-line: #a68be6;
+    --tm-source: #22272b;
+    --tm-source-line: #8a98a3;
+    --tm-branch: #7fa8d6;
+    --tm-link: #4cc3a2;
+  }
+}
+.thought-map.is-empty {
+  height: auto;
+  min-height: 0;
+}
+.thought-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.thought-stats {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13.5px;
+}
+.thought-stats b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.thought-legend {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.thought-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-top: 3px solid var(--tm-trail);
+}
+.thought-legend .lg-back::before {
+  border-top-style: dashed;
+}
+.thought-legend .lg-branch::before {
+  border-top: 2px solid var(--tm-branch);
+}
+.thought-legend .lg-link::before {
+  border-top: 2px solid var(--tm-link);
+}
+.thought-legend .lg-concept::before {
+  border-top: 1px solid var(--tm-concept-line);
+}
+.thought-tools {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.thought-tools button {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--ink);
+  cursor: pointer;
+}
+.thought-tools button:hover {
+  border-color: var(--ink-faint);
+}
+.thought-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink-faint) 28%, transparent) 1px, transparent 0) 0 0 / 22px 22px,
+    var(--paper);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.thought-canvas:active {
+  cursor: grabbing;
+}
+.thought-canvas svg {
+  display: block;
+}
+.tm-edge path {
+  fill: none;
+  stroke-width: 1.6;
+  transition: opacity 0.2s, stroke-width 0.2s;
+}
+.tm-edge.branch path {
+  stroke: var(--tm-branch);
+  stroke-width: max(2px, calc(1.4px / var(--k, 1)));
+}
+.tm-edge.from path {
+  stroke: var(--tm-note-line);
+  stroke-dasharray: 3 5;
+  opacity: 0.8;
+}
+.tm-edge.link path {
+  stroke: var(--tm-link);
+  stroke-width: 2;
+}
+.tm-edge.concept path {
+  stroke: var(--tm-concept-line);
+  stroke-width: 1;
+  opacity: 0.35;
+}
+.tm-edge text {
+  font: 12px var(--sans);
+  fill: var(--ink-soft);
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 4px;
+}
+.tm-edge.link text {
+  fill: var(--tm-link);
+}
+.thought-canvas.is-focus .tm-edge {
+  opacity: 0.12;
+}
+.thought-canvas.is-focus .tm-edge.is-lit {
+  opacity: 1;
+}
+.tm-edge.is-lit path {
+  stroke-width: 3;
+}
+.tm-trail path {
+  fill: none;
+  stroke: var(--tm-trail);
+  stroke-width: max(5px, calc(3.2px / var(--k, 1)));
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+.tm-trail path.back {
+  stroke-width: max(3px, calc(2.2px / var(--k, 1)));
+  stroke-dasharray: 0.012 0.012;
+}
+.tm-trail path[data-replay] {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0.95;
+  animation: tm-draw 0.45s linear forwards;
+}
+.thought-canvas.is-focus .tm-trail {
+  opacity: 0.25;
+}
+@keyframes tm-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.tm-node {
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.tm-node.is-dim {
+  opacity: 0.28;
+}
+.tm-node rect {
+  stroke-width: 1.5;
+}
+.tm-node.question rect {
+  fill: var(--tm-q);
+  stroke: var(--tm-q-line);
+}
+.tm-node.note rect {
+  fill: var(--tm-note);
+  stroke: var(--tm-note-line);
+}
+.tm-node.concept rect {
+  fill: var(--tm-concept);
+  stroke: var(--tm-concept-line);
+}
+.tm-node.concept.is-suggested rect {
+  stroke-dasharray: 5 4;
+}
+.tm-node.source rect {
+  fill: var(--tm-source);
+  stroke: var(--tm-source-line);
+}
+.tm-node:hover rect {
+  stroke-width: 3;
+}
+.tm-text {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+  font-family: var(--sans);
+  color: var(--ink);
+}
+.tm-title {
+  font-size: 13.5px;
+  line-height: 1.3;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tm-sub {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tm-node.concept .tm-text {
+  align-items: center;
+  padding: 0 12px;
+}
+.tm-node.concept .tm-title {
+  font-size: 13px;
+  -webkit-line-clamp: 1;
+  color: var(--tm-concept-line);
+}
+
+.thought-canvas.is-replay .tm-node {
+  opacity: 0.35;
+}
+.thought-canvas.is-replay .tm-edge {
+  opacity: 0.15;
+}
+.thought-canvas.is-replay .tm-trail path {
+  opacity: 1;
+}
+.thought-tip {
+  position: absolute;
+  max-width: 320px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  font: 13.5px/1.45 var(--sans);
+  color: var(--ink);
+  white-space: pre-wrap;
+  pointer-events: none;
+  z-index: 3;
+}
+.thought-map:fullscreen {
+  height: 100vh;
+  padding: 16px 20px;
+  box-sizing: border-box;
+  background: var(--paper);
+  margin: 0;
+}

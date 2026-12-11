@@ -1,0 +1,35 @@
+# Handoff: the room's Thought map
+
+Date: 2026-12-11. Branch: `rooms/thought-map`, on top of `rooms/calm-workspace` (`4ee3f87`). See ADR 0040.
+
+## What changed
+
+- **New files:**
+  - `apps/web/src/thoughtMap.ts` holds the pure layout: `layoutThought`, `curve` and `thoughtPath`.
+  - `apps/web/src/ThoughtMap.tsx` is the view:
+    - it fetches each root thread's map;
+    - drag to pan, scroll or −/+ to zoom, Fit;
+    - pointing at a card shows its full text;
+    - Replay draws the path;
+    - ⤢ is full screen;
+    - clicking a card opens it.
+- **`apps/web/src/RoomView.tsx`:** a new mode `thought` ("Thought map", `✷`), primary.
+- **`apps/web/src/styles.css`:** the thought-map block at the end, light and dark.
+- **`apps/web/test/thought-map.test.ts`:** 4 tests covering columns by depth, the path out and back, notes beside their source, links and concepts, and an empty room.
+
+The branch also carries two commits that were only in the founder's working tree:
+- the Board zoom resize-loop fix of 27 November, with its handoff and e2e test;
+- the lockfile entry for `pdfjs-dist`.
+
+## Checked
+
+- **Type check:** all 4 projects pass.
+- **Unit tests:** 408 of 408 pass (404 plus 4 new).
+- **Biome:** clean on the new files.
+- **In the browser:** the app was run with the fake model on a copy of the demo notebook, and the 货币流通 room viewed in Chromium. It shows 40 questions, 38 branches, 5 levels, 22 notes, 27 links and 15 concepts, with no console errors. Hover, Replay, full screen and opening a branch thread all work.
+
+## Not done
+
+- The Playwright e2e suite was not run for this branch, because there were no browser libraries in the Linux sandbox.
+- There is no e2e test for the Thought map yet.
+- The demo notebook used for the pitch (`data/demo-thought.db`) is not in git: `data/` is ignored, and it holds the team's notebook. It is shared separately.

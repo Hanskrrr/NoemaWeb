@@ -57,6 +57,7 @@ import { isTopic, RoomConcepts, workLine } from './RoomConcepts.tsx';
 import { RoomFolders } from './RoomFolders.tsx';
 import { type PathNode, RoomPath } from './RoomPath.tsx';
 import { roomMenu, useRooms } from './Rooms.tsx';
+import { ThoughtMap } from './ThoughtMap.tsx';
 import { CONCEPT_GLYPH, type Door, day, GLYPH, holdsOf, kindName, marksOf, plural, type RoomCard, refOf } from './roomText.ts';
 import { keys, storage } from './storage.ts';
 
@@ -79,11 +80,18 @@ const doorKey = (id: string) => `room:${id}`;
 const isDoorKey = (key: string) => key.startsWith('room:');
 
 /** The ways to see a room: Materials, Concepts, and Board (spatial palace) are primary; Path stays available in the room menu. */
-export type RoomMode = 'folders' | 'concepts' | 'path' | 'board';
+export type RoomMode = 'folders' | 'concepts' | 'path' | 'board' | 'thought';
 const MODES: Array<{ mode: RoomMode; label: string; glyph: string; title: string; primary: boolean }> = [
   { mode: 'folders', label: 'Materials', glyph: '☰', title: 'Rooms inside, sources, threads and notes as a filterable list', primary: true },
   { mode: 'concepts', label: 'Concepts', glyph: '◎', title: 'Key ideas in a topic tree or study order, with a live inspector', primary: true },
   { mode: 'board', label: 'Board', glyph: '▦', title: 'Your spatial knowledge palace: clusters, doors, heat and hand-drawn AI links', primary: true },
+  {
+    mode: 'thought',
+    label: 'Thought map',
+    glyph: '✷',
+    title: 'The whole outcome of your thinking here: every question, branch, return, note, link and concept, on one canvas',
+    primary: true,
+  },
   { mode: 'path', label: 'Path', glyph: '→', title: 'As an order to study in, from the links you kept', primary: false },
 ];
 const isMode = (m: unknown): m is RoomMode => MODES.some((x) => x.mode === m);
@@ -1238,6 +1246,7 @@ export function RoomView({
           }
         />
       )}
+      {mode === 'thought' && <ThoughtMap view={view} threads={threads} notes={notes} sources={sources} onOpen={onOpen} />}
       {mode === 'board' && (view.clusters.length > 0 || view.doors.length > 0) && (
         <div className="board-toolbar" data-testid="board-toolbar">
           <div className="board-toolbar-group">

@@ -646,6 +646,34 @@ test('Board workspace: primary tab beside Materials and Concepts; spotlight filt
   await expect(page).toHaveURL(new RegExp(`#/note/${b}`));
 });
 
+test('zooming out on a compact board does not hit a resize loop when content is narrower than the viewport', async ({
+  page,
+  request,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await freshThread(request);
+  const a = await addSource(request, 'Compact card A');
+  const nb = await notebookId(request);
+  const room = ulidish();
+  await request.post(`/api/notebooks/${nb}/rooms`, {
+    data: { id: room, title: 'Compact board', items: [{ kind: 'source', id: a }] },
+    headers: H,
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/#/room/${room}`);
+  await expect(page.getByTestId('room-card')).toHaveCount(1);
+
+  await page.getByTestId('board-zoom-out').click();
+  await expect(page.getByTestId('board-zoom-reset')).toHaveText('85%');
+  await page.getByTestId('room-card-open').first().click();
+  await expect(page.getByTestId('board-inspector')).toBeVisible();
+  await page.getByTestId('board-zoom-fit').click();
+  await expect(page.getByTestId('room-canvas')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 /** What covers what on the map of a room. */
 async function coverings(page: Page) {
   return page.evaluate(() => {

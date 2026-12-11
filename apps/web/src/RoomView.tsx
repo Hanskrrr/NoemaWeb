@@ -350,7 +350,9 @@ export function RoomView({
         return !o || o.x !== b.x || o.y !== b.y || o.w !== b.w || o.h !== b.h;
       });
     if (moved) setCardBoxes(boxes);
-    const width = canvas.current.clientWidth;
+    // Measure the scroll viewport (not canvas.clientWidth, which drops the 2px border
+    // and would otherwise shrink by 2px per render whenever zoom !== 1 pins canvas.style.width).
+    const width = mapScroll.current?.clientWidth || canvas.current.offsetWidth;
     if (width !== roomWidth) setRoomWidth(width);
     const all = blocks(view);
     const unplaced = all.filter((k) => !spots.has(k));
@@ -1405,7 +1407,7 @@ export function RoomView({
           onChange={(id, patch) => void changeLink(id, patch)}
           width={maxX + EDGE}
           height={Math.max(420, maxY + 160)}
-          room={roomWidth}
+          room={canvasW}
           others={doorBoxes}
         />
         {view.doors.map((d) => {

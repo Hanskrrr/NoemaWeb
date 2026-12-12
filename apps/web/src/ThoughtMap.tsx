@@ -134,15 +134,23 @@ export function ThoughtMap({
   };
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     drag.current = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
-    e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
+    if (e.buttons === 0) {
+      drag.current = null;
+      return;
+    }
     const dx = e.clientX - d.x;
     const dy = e.clientY - d.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-    setCam((c) => ({ ...c, x: d.cx + dx, y: d.cy + dy }));
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) > 3) {
+      // Hold the pointer only once the press has become a drag. Holding it
+      // on press sends the click to the canvas, so a card never opened.
+      d.moved = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    if (d.moved) setCam((c) => ({ ...c, x: d.cx + dx, y: d.cy + dy }));
   };
   const onUp = () => {
     setTimeout(() => {

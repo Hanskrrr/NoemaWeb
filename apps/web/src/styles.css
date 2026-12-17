@@ -8553,3 +8553,18 @@ button.room-fold:hover {
   background: var(--paper);
   margin: 0;
 }
+
+/* The thought map as a network (ThoughtNetwork.tsx) */
+.thought-map.is-network .thought-canvas {
+  background: #f7f5f0;
+}
+.thought-net {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.thought-net:active {
+  cursor: grabbing;
+}

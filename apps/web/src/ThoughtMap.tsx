@@ -14,6 +14,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { api } from './api.ts';
+import { ThoughtNetwork } from './ThoughtNetwork.tsx';
 import { curve, layoutThought, type ThoughtEdge, type ThoughtNode, thoughtPath } from './thoughtMap.ts';
 
 const PAD = 60;
@@ -88,6 +89,7 @@ export function ThoughtMap({
     });
   }, [maps, members, notes, sources, view.concepts, view.itemLinks, view.links]);
 
+  const [style, setStyle] = useState<'network' | 'columns'>('network');
   const box = useRef<HTMLDivElement>(null);
   const [cam, setCam] = useState({ x: 0, y: 0, k: 1 });
   const [hover, setHover] = useState<string | null>(null);
@@ -169,6 +171,11 @@ export function ThoughtMap({
       </div>
     );
 
+  if (style === 'network')
+    return (
+      <ThoughtNetwork layout={layout} title={view.room.title} onOpen={onOpen} onColumns={() => setStyle('columns')} />
+    );
+
   const byKey = new Map(layout.nodes.map((n) => [n.key, n]));
   const near = new Set<string>();
   if (hover) {
@@ -228,6 +235,14 @@ export function ThoughtMap({
           </button>
           <button type="button" onClick={fullScreen} data-testid="thought-full" title="Full screen">
             ⤢
+          </button>
+          <button
+            type="button"
+            onClick={() => setStyle('network')}
+            data-testid="thought-network"
+            title="Show it as a network"
+          >
+            Network
           </button>
         </div>
       </div>

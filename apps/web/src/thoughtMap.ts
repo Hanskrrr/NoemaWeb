@@ -17,6 +17,8 @@ export interface ThoughtNode {
   w: number;
   h: number;
   title: string;
+  /** Short words for far away: a side question's thread title. */
+  label?: string;
   /** A short second line: the answer's headline, or what kind of thing it is. */
   sub: string;
   /** The whole text, for reading it without zooming in. */
@@ -92,6 +94,7 @@ export function layoutThought(input: ThoughtInput): ThoughtLayout {
         w: Q.w,
         h: Q.h,
         title: clip(e.question, 60),
+        label: prev ? clip(e.question, 22) : clip(node.title || e.question, 22),
         sub: clip(e.headline ?? e.gist, 44),
         full: `${e.question}\n\n${e.headline ?? clip(e.gist, 160)}`,
         open: { kind: 'thread', id: node.threadId },

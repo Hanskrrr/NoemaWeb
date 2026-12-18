@@ -27,6 +27,8 @@ export interface ThoughtNode {
   open: { kind: RoomKind; id: string } | null;
   depth: number;
   suggested?: boolean;
+  /** How much it matters in the picture: 4 the first question, 3 the main line and the first side questions, 2 the next ring, 1 the rest. */
+  rank?: 1 | 2 | 3 | 4;
 }
 export type ThoughtEdgeKind = 'next' | 'branch' | 'came-from' | 'concept' | ItemLink['kind'];
 export interface ThoughtEdge {
@@ -55,6 +57,8 @@ export interface ThoughtInput {
 }
 
 export const Q = { w: 300, h: 76, col: 400, gap: 16 };
+/** The first question, bigger: the whole map starts from it. */
+export const ROOT = { w: 360, h: 150 };
 const NOTE = { w: 270, h: 58, gap: 14 };
 const CONCEPT = { w: 210, h: 40, gap: 12 };
 const SOURCE = { w: 260, h: 58, gap: 14 };
@@ -86,13 +90,17 @@ export function layoutThought(input: ThoughtInput): ThoughtLayout {
     for (const e of node.exchanges) {
       const key = `q:${e.questionId}`;
       if (!firstOf.has(node.threadId)) firstOf.set(node.threadId, key);
+      const start = path.length === 0;
+      const size = start ? ROOT : Q;
+      const rank = start ? 4 : (depth === 0 && prev) || (depth === 1 && !prev) ? 3 : depth === 2 && !prev ? 2 : 1;
       add({
         key,
         kind: 'question',
         x: left + depth * Q.col,
         y,
-        w: Q.w,
-        h: Q.h,
+        w: size.w,
+        h: size.h,
+        rank,
         title: clip(e.question, 60),
         label: prev ? clip(e.question, 22) : clip(node.title || e.question, 22),
         sub: clip(e.headline ?? e.gist, 44),
@@ -115,7 +123,7 @@ export function layoutThought(input: ThoughtInput): ThoughtLayout {
         });
         below = place(b, depth + 1, below);
       }
-      y = Math.max(y + Q.h + Q.gap, below);
+      y = Math.max(y + size.h + Q.gap, below);
     }
     return y;
   };
@@ -206,11 +214,23 @@ export function layoutThought(input: ThoughtInput): ThoughtLayout {
 
   // Concepts: what the AI read in it, beside what they gather.
   const conceptX = notesRight + 220;
+  // A concept is also tied to the questions that name it, the most mentions first (at most 12).
+  const questions = nodes.filter((n) => n.kind === 'question');
+  const naming = (title: string) => {
+    const t = title.trim();
+    if (t.length < 2) return [];
+    return questions
+      .map((q) => [q.full.split(t).length - 1, q.key] as const)
+      .filter(([k]) => k > 0)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 12)
+      .map(([, key]) => key);
+  };
   const memberKey = (m: string) =>
     m.startsWith('thread:') ? (firstOf.get(m.slice(7)) ?? null) : byKey.has(m) ? m : null;
   const concepts = input.concepts
     .map((c) => {
-      const keys = c.members.map(memberKey).filter((k): k is string => !!k);
+      const keys = [...new Set([...c.members.map(memberKey).filter((k): k is string => !!k), ...naming(c.title)])];
       const ys = keys.map((k) => byKey.get(k)?.y ?? 0);
       return { c, keys, at: ys.length ? ys.reduce((s, v) => s + v, 0) / ys.length : treeBottom };
     })

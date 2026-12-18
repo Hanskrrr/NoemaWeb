@@ -89,7 +89,7 @@ export function ThoughtMap({
     });
   }, [maps, members, notes, sources, view.concepts, view.itemLinks, view.links]);
 
-  const [style, setStyle] = useState<'network' | 'columns'>('network');
+  const [style, setStyle] = useState<'network' | 'columns'>('columns');
   const box = useRef<HTMLDivElement>(null);
   const [cam, setCam] = useState({ x: 0, y: 0, k: 1 });
   const [hover, setHover] = useState<string | null>(null);
@@ -247,7 +247,7 @@ export function ThoughtMap({
         </div>
       </div>
       <div
-        className={`thought-canvas${hover ? ' is-focus' : ''}${replaying ? ' is-replay' : ''}`}
+        className={`thought-canvas${cam.k < 0.6 ? ' is-far' : ''}${hover ? ' is-focus' : ''}${replaying ? ' is-replay' : ''}`}
         style={{ '--k': cam.k } as CSSProperties}
         ref={box}
         onWheel={onWheel}
@@ -307,7 +307,7 @@ export function ThoughtMap({
                 // biome-ignore lint/a11y/useSemanticElements: an SVG card that opens what it stands for
                 <g
                   key={n.key}
-                  className={`tm-node ${n.kind}${n.suggested ? ' is-suggested' : ''}${hover && !near.has(n.key) ? ' is-dim' : ''}`}
+                  className={`tm-node ${n.kind} rank-${n.rank ?? 1}${n.suggested ? ' is-suggested' : ''}${hover && !near.has(n.key) ? ' is-dim' : ''}`}
                   transform={`translate(${n.x} ${n.y})`}
                   onPointerEnter={(e) => {
                     setHover(n.key);
@@ -326,6 +326,7 @@ export function ThoughtMap({
                   <rect width={n.w} height={n.h} rx={n.kind === 'concept' ? n.h / 2 : 10} />
                   <foreignObject width={n.w} height={n.h}>
                     <div className="tm-text">
+                      {n.kind === 'question' && <span className="tm-label">{n.label ?? n.title}</span>}
                       <span className="tm-title">{n.title}</span>
                       {n.sub && n.kind === 'question' && <span className="tm-sub">{n.sub}</span>}
                       {n.kind !== 'question' && n.kind !== 'concept' && <span className="tm-sub">{n.sub}</span>}

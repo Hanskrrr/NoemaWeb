@@ -51,3 +51,13 @@ At the qualification day (12 December) the Thought map (ADR 0040) showed the who
 3. Delete the "network" block at the end of `styles.css`.
 
 Nothing is stored, so nothing needs migrating.
+
+## Update, 18 December: columns again, polished
+
+The founder's call after seeing the network: the column map is the form to keep. The network looked like "another mind map". So the Thought map opens as **columns** again. The network stays one click away (**Network**).
+
+The column map is polished in `thoughtMap.ts` and `styles.css`:
+- the first question is a bigger card in navy (`ROOT`, rank 4);
+- the main line and the first side questions are marked in gold (rank 3);
+- zoomed out (scale under 0.6), each question card shows only its short title, large;
+- a concept is also tied to the questions that name it (at most 12, the most mentions first). This gives the many-to-many lines in both views.

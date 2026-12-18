@@ -28,3 +28,16 @@
 
 - **There are no e2e tests** for the network view.
 - **Maps inside maps** (all rooms on one canvas) is only in the Grand Final show (`product/grand-final-2026-12-19/`), not yet in the app.
+
+## Update, 18 Dec afternoon: columns by default, polished
+
+- **The default is columns again.** The founder kept the column form, and the network is one click away.
+- **`thoughtMap.ts`:**
+  - the first question is a bigger card (`ROOT`, 360×150);
+  - each question card has a `rank` (4 the start, 3 the main line and the first side questions, 2 the next ring, 1 the rest);
+  - concepts are also tied to the questions that name them.
+- **`styles.css`:**
+  - rank 4 is navy;
+  - rank 3 has a gold border;
+  - under a scale of 0.6 (`is-far`), question cards show only their short title, large.
+- **Checks:** type check, unit tests and build pass. The view was checked in Chromium on the 货币流通 room.

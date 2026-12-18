@@ -8568,3 +8568,57 @@ button.room-fold:hover {
 .thought-net:active {
   cursor: grabbing;
 }
+
+/* The thought map, polished: the first question stands out, the first side
+   questions are marked, and when zoomed out each card shows only its short title. */
+.tm-node.rank-4 rect {
+  fill: #003366;
+  stroke: #003366;
+}
+.tm-node.rank-4 .tm-title {
+  color: #fff;
+  font-size: 19px;
+  font-weight: 700;
+  -webkit-line-clamp: 3;
+}
+.tm-node.rank-4 .tm-sub {
+  color: #e9d9ae;
+  font-size: 12.5px;
+}
+.tm-node.rank-3 rect {
+  stroke: #a68238;
+  stroke-width: 2.5;
+}
+.tm-node.rank-3 .tm-title {
+  color: #003366;
+}
+.tm-label {
+  display: none;
+  font-weight: 700;
+  font-size: 24px;
+  line-height: 1.15;
+  color: #003366;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.tm-node.rank-4 .tm-label {
+  color: #fff;
+  font-size: 34px;
+}
+.thought-canvas.is-far .tm-node.question .tm-title,
+.thought-canvas.is-far .tm-node.question .tm-sub,
+.thought-canvas.is-far .tm-node.note .tm-sub {
+  display: none;
+}
+.thought-canvas.is-far .tm-node.question .tm-label {
+  display: -webkit-box;
+}
+.thought-canvas.is-far .tm-node.note .tm-title {
+  font-size: 20px;
+  font-weight: 700;
+}
+.thought-canvas.is-far .tm-node.concept .tm-title {
+  font-size: 18px;
+  font-weight: 700;
+}
